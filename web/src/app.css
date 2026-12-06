@@ -1,0 +1,44 @@
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: #12151b; color: #e4e7ec; }
+button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #39404d; background: #1f242d; color: inherit; cursor: pointer; }
+button:hover:not(:disabled) { background: #2a313c; }
+button:disabled { opacity: .45; cursor: default; }
+button[aria-pressed="true"] { border-color: #5b8def; }
+button.start { background: #2e7d4f; border-color: #2e7d4f; }
+button.stop { background: #a33a3a; border-color: #a33a3a; }
+:focus-visible { outline: 2px solid #5b8def; outline-offset: 2px; }
+
+.app { display: flex; flex-direction: column; height: 100vh; }
+header { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid #262c36; flex-wrap: wrap; }
+.sep { width: 1px; height: 22px; background: #39404d; margin: 0 4px; }
+.hint { color: #9aa3b2; }
+.err { color: #ff8080; }
+main { display: flex; flex: 1; min-height: 0; }
+svg { flex: 1; touch-action: none; user-select: none; }
+aside { width: 300px; padding: 14px; border-left: 1px solid #262c36; overflow-y: auto; }
+aside h2 { margin: 0 0 4px; font-size: 18px; }
+aside h3 { margin: 18px 0 6px; font-size: 14px; color: #9aa3b2; }
+aside label { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; color: #9aa3b2; }
+aside label.check { flex-direction: row; align-items: center; color: inherit; }
+aside input[type="number"] { font: inherit; padding: 6px; border-radius: 6px; border: 1px solid #39404d; background: #1a1e25; color: inherit; }
+.row { display: flex; gap: 8px; }
+.log { list-style: none; padding: 0; margin: 0; font: 12px/1.6 ui-monospace, monospace; }
+.log .fail { color: #ff8080; }
+
+.edge line { stroke: #6b7485; }
+.edge .hit { stroke: transparent; stroke-width: 16; cursor: pointer; }
+.edge.selected line:not(.hit) { stroke: #5b8def; }
+.edge line.cut { stroke: #d64545; stroke-dasharray: 6 5; }
+.edge text { fill: #c7cdd6; font-size: 12px; pointer-events: none; }
+.dot { fill: #4fd18b; pointer-events: none; }
+.dot.fail { fill: #ff5c5c; }
+
+.node { cursor: grab; }
+.node circle { fill: #1f242d; stroke: #8a8f98; stroke-width: 3; }
+.node.running circle { stroke: #2e9d5b; }
+.node.killed circle { stroke: #d64545; }
+.node.exited circle { stroke: #d68a45; }
+.node.selected circle { fill: #263048; }
+.node text { fill: #e4e7ec; font-weight: 600; pointer-events: none; }
+.node text.sub { fill: #9aa3b2; font-weight: 400; font-size: 12px; }
+.node:focus:not(:focus-visible) { outline: none; }
