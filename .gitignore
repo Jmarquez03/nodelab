@@ -1,0 +1,5 @@
+/nodelab.exe
+/bin/
+node_modules/
+/web/dist/
+*.test.exe
