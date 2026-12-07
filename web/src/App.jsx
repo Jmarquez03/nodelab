@@ -70,6 +70,7 @@ export default function App() {
     return { x: ev.clientX - r.left, y: ev.clientY - r.top }
   }
   const clamp = (v) => Math.max(R + 8, v)
+  // Pass plain values, never read drag.current here: React may run this updater after pointerup has cleared the ref.
   const moveLocal = (id, x, y) => setLab((s) => ({ ...s, nodes: s.nodes.map((n) => (n.id === id ? { ...n, x, y } : n)) }))
   const moveNode = (id, x, y) => {
     moveLocal(id, clamp(x), clamp(y))
