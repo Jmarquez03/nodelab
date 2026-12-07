@@ -39,13 +39,14 @@ A local lab for building, running, and breaking **real** distributed systems on 
 | 26 | Testing | Go unit tests (placement, fault rules, membership) + integration tests with real nodes asserting faults take effect. GitHub Actions on Windows with process nodes; Docker tests local. One PR per milestone |
 | 27 | Security | UI and MCP bound to localhost, no login. Agent port on LAN, join token + TLS required. No telemetry |
 | 28 | Toolchain | Claude installs Go via winget. Owner installs Docker Desktop (admin, may reboot). Virtualization confirmed on (hypervisor present) |
+| 29 | Databases | PostgreSQL and Redis as built-in node types (official Docker images, Docker runtime only). Each gets a named Docker volume so data survives Kill/Restart; Delete node asks before removing the volume. Edges into them use the proxy's raw TCP mode: latency, connection drops and partitions apply; the message log shows connections and bytes, not queries. Peers see them as `NODELAB_PEERS` entries like any node. No built-in `store` role: the owner's Raft KV store is the distributed database |
 
 ## Milestones
 
 | | Scope | Demo |
 |---|-------|------|
 | M1 | Single host: Docker nodes, proxies, live graph, Start/Stop, kill / partition / latency | Kill a node mid-job and watch traffic reroute |
-| M2 | Admin panel (logs, metrics, terminal, edit), YAML save/load, templates, load generator | Ramp load, scale web tier 3 → 6 |
+| M2 | Admin panel (logs, metrics, terminal, edit), YAML save/load, templates, load generator, raw TCP proxy mode, PostgreSQL and Redis nodes with volumes | Ramp load, scale web tier 3 → 6; kill Postgres mid-load and watch the web tier fail and recover |
 | M3 | MCP server + stdio bridge | AI builds a cluster and diagnoses a broken node |
 | M4 | `nodelab agent` on a second machine, cross-host placement, heartbeats | Unplug the laptop, watch failover |
 | M5 | Setup wizard, process fallback, polish | LinkedIn beta |
