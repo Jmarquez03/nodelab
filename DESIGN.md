@@ -14,7 +14,7 @@ A local lab for building, running, and breaking **real** distributed systems on 
 | 1 | Goal | Portfolio first, built to grow into a product |
 | 2 | Realism | Real nodes (no discrete-event simulation) |
 | 3 | Node types | Docker containers (default), local processes (fallback). VMs and cloud out of scope |
-| 4 | Stack | Go control plane + React web UI on localhost, live updates over WebSocket. No desktop wrapper |
+| 4 | Stack | Go control plane + React web UI on localhost, live updates over Server-Sent Events (commands are plain HTTP POSTs). No desktop wrapper |
 | 5 | Builder | Claude builds the platform; owner reviews each milestone PR |
 | 6 | Traffic capture | Per-node proxy owned by the agent. HTTP/gRPC parsed into messages; raw TCP shown as byte streams. Same proxy does fault injection |
 | 7 | Multi-host | One binary `nodelab`. `nodelab server` (control plane, UI, MCP, plus built-in agent). `nodelab agent --join <addr> --token <t>` on other machines. Agents report CPU/RAM, host many nodes or run as a single node. Node traffic flows proxy-to-proxy across hosts, never through the server. Heartbeats: lost agent → host and its nodes marked failed. v1 = same LAN; Tailscale later |
@@ -29,7 +29,7 @@ A local lab for building, running, and breaking **real** distributed systems on 
 | 16 | Admin panel | Per node: logs, metrics, in-browser terminal, edit env/config/command + restart, move host, CPU/mem limits (containers), scale group |
 | 17 | MCP | Tools mirror the HTTP API 1:1: `get_topology`, `create_node`, `delete_node`, `connect`, `disconnect`, `update_node`, `scale_group`, `start_simulation`, `stop_simulation`, `inject_fault`, `clear_fault`, `start_load`, `stop_load`, `get_logs`, `get_metrics`, `get_messages`, `list_hosts`, `exec_in_node`. Streamable HTTP + `nodelab mcp` stdio bridge |
 | 18 | Persistence | Topologies as `*.nodelab.yaml` (git-friendly, AI-editable). Templates ship as YAML. Runtime state in memory |
-| 19 | Discovery | Env at start: `NODELAB_NODE_ID`, `NODELAB_PORT`, `NODELAB_PEERS` (proxy addresses), `NODELAB_AGENT`. Live membership via `GET $NODELAB_AGENT/peers`. Gossip/Raft may run their own |
+| 19 | Discovery | Env at start: `NODELAB_NODE_ID`, `NODELAB_PORT`, `NODELAB_LISTEN` (address to bind), `NODELAB_PEERS` (proxy addresses), `NODELAB_AGENT`. Live membership via `GET $NODELAB_AGENT/peers`. Gossip/Raft may run their own |
 | 20 | Platform | Windows only for v1 (both owner machines are Windows). Linux/macOS before beta |
 | 21 | Docker install | Detect existing Docker; else `winget install Docker.DockerDesktop` with license notice (free for personal/small business). Own WSL2 Docker Engine distro before commercial sale |
 | 22 | Distribution | Single `nodelab.exe` with embedded UI, GitHub Releases. First run opens browser wizard: Docker check/install → process fallback choice → firewall rule → sample template |
@@ -39,13 +39,14 @@ A local lab for building, running, and breaking **real** distributed systems on 
 | 26 | Testing | Go unit tests (placement, fault rules, membership) + integration tests with real nodes asserting faults take effect. GitHub Actions on Windows with process nodes; Docker tests local. One PR per milestone |
 | 27 | Security | UI and MCP bound to localhost, no login. Agent port on LAN, join token + TLS required. No telemetry |
 | 28 | Toolchain | Claude installs Go via winget. Owner installs Docker Desktop (admin, may reboot). Virtualization confirmed on (hypervisor present) |
+| 29 | Databases | PostgreSQL and Redis as built-in node types (official Docker images, Docker runtime only). Each gets a named Docker volume so data survives Kill/Restart; Delete node asks before removing the volume. Edges into them use the proxy's raw TCP mode: latency, connection drops and partitions apply; the message log shows connections and bytes, not queries. Peers see them as `NODELAB_PEERS` entries like any node. No built-in `store` role: the owner's Raft KV store is the distributed database |
 
 ## Milestones
 
 | | Scope | Demo |
 |---|-------|------|
 | M1 | Single host: Docker nodes, proxies, live graph, Start/Stop, kill / partition / latency | Kill a node mid-job and watch traffic reroute |
-| M2 | Admin panel (logs, metrics, terminal, edit), YAML save/load, templates, load generator | Ramp load, scale web tier 3 → 6 |
+| M2 | Admin panel (logs, metrics, terminal, edit), YAML save/load, templates, load generator, raw TCP proxy mode, PostgreSQL and Redis nodes with volumes | Ramp load, scale web tier 3 → 6; kill Postgres mid-load and watch the web tier fail and recover |
 | M3 | MCP server + stdio bridge | AI builds a cluster and diagnoses a broken node |
 | M4 | `nodelab agent` on a second machine, cross-host placement, heartbeats | Unplug the laptop, watch failover |
 | M5 | Setup wizard, process fallback, polish | LinkedIn beta |

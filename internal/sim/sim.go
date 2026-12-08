@@ -1,0 +1,569 @@
+// Package sim owns the lab: nodes, the edges between them, and the proxy on
+// every edge that observes traffic and injects faults.
+package sim
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Node struct {
+	ID      string            `json:"id"`
+	Role    string            `json:"role,omitempty"`    // built-in workload: client, lb, web
+	Command []string          `json:"command,omitempty"` // bring-your-own: process command or container args
+	Image   string            `json:"image,omitempty"`   // bring-your-own Docker image
+	Runtime string            `json:"runtime"`           // "docker" or "process"
+	Env     map[string]string `json:"env,omitempty"`
+	X       float64           `json:"x"`
+	Y       float64           `json:"y"`
+	State   string            `json:"state"` // stopped, running, killed, exited
+}
+
+type Edge struct {
+	ID          string `json:"id"`
+	From        string `json:"from"`
+	To          string `json:"to"`
+	LatencyMs   int    `json:"latencyMs"`
+	DropPct     int    `json:"dropPct"`
+	Partitioned bool   `json:"partitioned"`
+}
+
+type State struct {
+	Running        bool   `json:"running"`
+	DefaultRuntime string `json:"defaultRuntime"`
+	Nodes          []Node `json:"nodes"`
+	Edges          []Edge `json:"edges"`
+}
+
+// Event is pushed to subscribers: a full state snapshot or one proxied message.
+type Event struct {
+	Type   string `json:"type"` // "state" or "msg"
+	State  *State `json:"state,omitempty"`
+	Edge   string `json:"edge,omitempty"`
+	Method string `json:"method,omitempty"`
+	Path   string `json:"path,omitempty"`
+	Status int    `json:"status"` // 0 = dropped by a fault
+	Ms     int64  `json:"ms"`
+}
+
+type Lab struct {
+	WorkCmd        []string // process command for built-in roles; the role is appended
+	Image          string   // Docker image for built-in roles
+	AgentURL       string   // base URL nodes poll for live peers
+	DefaultRuntime string
+
+	mu      sync.Mutex
+	running bool
+	nodes   map[string]*Node
+	edges   map[string]*Edge
+	inst    map[string]*instance
+	proxies map[string]*http.Server
+	ports   map[string]int // edge ID -> proxy port
+
+	subMu sync.Mutex
+	subs  map[chan Event]struct{}
+}
+
+type instance struct {
+	port   int
+	cmd    *exec.Cmd // process runtime
+	name   string    // docker runtime: container name
+	killed bool
+}
+
+const containerPort = "8080"
+
+var validID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
+
+func New(workCmd []string, image, agentURL, defaultRuntime string) *Lab {
+	return &Lab{
+		WorkCmd: workCmd, Image: image, AgentURL: agentURL, DefaultRuntime: defaultRuntime,
+		nodes: map[string]*Node{}, edges: map[string]*Edge{}, inst: map[string]*instance{},
+		proxies: map[string]*http.Server{}, ports: map[string]int{}, subs: map[chan Event]struct{}{},
+	}
+}
+
+// Subscribe returns a channel of events. Slow readers miss events rather than stall the lab.
+func (l *Lab) Subscribe() (<-chan Event, func()) {
+	ch := make(chan Event, 1024)
+	l.subMu.Lock()
+	l.subs[ch] = struct{}{}
+	l.subMu.Unlock()
+	return ch, func() { l.subMu.Lock(); delete(l.subs, ch); l.subMu.Unlock() }
+}
+
+func (l *Lab) emit(e Event) {
+	l.subMu.Lock()
+	defer l.subMu.Unlock()
+	for ch := range l.subs {
+		select {
+		case ch <- e:
+		default: // shortcut: a full buffer drops events, including state; upgrade to per-client coalescing if UIs go stale
+		}
+	}
+}
+
+func (l *Lab) State() *State {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.snapshotLocked()
+}
+
+func (l *Lab) snapshotLocked() *State {
+	s := &State{Running: l.running, DefaultRuntime: l.DefaultRuntime, Nodes: []Node{}, Edges: []Edge{}}
+	for _, n := range l.nodes {
+		s.Nodes = append(s.Nodes, *n)
+	}
+	for _, e := range l.edges {
+		s.Edges = append(s.Edges, *e)
+	}
+	slices.SortFunc(s.Nodes, func(a, b Node) int { return cmp.Compare(a.ID, b.ID) })
+	slices.SortFunc(s.Edges, func(a, b Edge) int { return cmp.Compare(a.ID, b.ID) })
+	return s
+}
+
+func (l *Lab) changedLocked() { l.emit(Event{Type: "state", State: l.snapshotLocked()}) }
+
+func (l *Lab) AddNode(n Node) error {
+	if !validID.MatchString(n.ID) {
+		return fmt.Errorf("node id must be 1-40 letters, digits, - or _")
+	}
+	if n.Runtime == "" {
+		n.Runtime = l.DefaultRuntime
+	}
+	switch {
+	case n.Runtime != "docker" && n.Runtime != "process":
+		return fmt.Errorf("runtime must be docker or process")
+	case n.Role == "" && n.Image == "" && len(n.Command) == 0:
+		return fmt.Errorf("node needs a role, an image, or a command")
+	case n.Runtime == "process" && n.Image != "":
+		return fmt.Errorf("image needs the docker runtime")
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.nodes[n.ID] != nil {
+		return fmt.Errorf("node %q already exists", n.ID)
+	}
+	n.State = "stopped"
+	l.nodes[n.ID] = &n
+	if l.running {
+		if err := l.startNodeLocked(&n); err != nil {
+			return err
+		}
+	}
+	l.changedLocked()
+	return nil
+}
+
+func (l *Lab) MoveNode(id string, x, y float64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := l.nodes[id]
+	if n == nil {
+		return fmt.Errorf("no node %q", id)
+	}
+	n.X, n.Y = x, y
+	l.changedLocked()
+	return nil
+}
+
+func (l *Lab) DeleteNode(id string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.nodes[id] == nil {
+		return fmt.Errorf("no node %q", id)
+	}
+	if in := l.inst[id]; in != nil {
+		delete(l.inst, id)
+		kill(in)
+	}
+	for eid, e := range l.edges {
+		if e.From == id || e.To == id {
+			l.deleteEdgeLocked(eid)
+		}
+	}
+	delete(l.nodes, id)
+	l.changedLocked()
+	return nil
+}
+
+func (l *Lab) AddEdge(from, to string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.nodes[from] == nil || l.nodes[to] == nil || from == to {
+		return fmt.Errorf("edge needs two different existing nodes")
+	}
+	e := &Edge{ID: from + "__" + to, From: from, To: to}
+	if l.edges[e.ID] != nil {
+		return fmt.Errorf("edge %s already exists", e.ID)
+	}
+	l.edges[e.ID] = e
+	if l.running {
+		if err := l.startProxyLocked(e); err != nil {
+			delete(l.edges, e.ID)
+			return err
+		}
+	}
+	l.changedLocked()
+	return nil
+}
+
+func (l *Lab) SetFaults(id string, latencyMs, dropPct int, partitioned bool) error {
+	if latencyMs < 0 || latencyMs > 60000 || dropPct < 0 || dropPct > 100 {
+		return fmt.Errorf("latency must be 0-60000 ms and drop 0-100%%")
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.edges[id]
+	if e == nil {
+		return fmt.Errorf("no edge %q", id)
+	}
+	e.LatencyMs, e.DropPct, e.Partitioned = latencyMs, dropPct, partitioned
+	l.changedLocked()
+	return nil
+}
+
+func (l *Lab) DeleteEdge(id string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.edges[id] == nil {
+		return fmt.Errorf("no edge %q", id)
+	}
+	l.deleteEdgeLocked(id)
+	l.changedLocked()
+	return nil
+}
+
+func (l *Lab) deleteEdgeLocked(id string) {
+	if srv := l.proxies[id]; srv != nil {
+		srv.Close()
+	}
+	delete(l.proxies, id)
+	delete(l.ports, id)
+	delete(l.edges, id)
+}
+
+// Start brings up every proxy, then every node, targets before the nodes that call them.
+func (l *Lab) Start() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.running {
+		return nil
+	}
+	l.running = true
+	for _, e := range l.edges {
+		if err := l.startProxyLocked(e); err != nil {
+			l.stopLocked()
+			return err
+		}
+	}
+	for _, id := range l.startOrderLocked() {
+		if err := l.startNodeLocked(l.nodes[id]); err != nil {
+			l.stopLocked()
+			l.changedLocked()
+			return fmt.Errorf("start %s: %w", id, err)
+		}
+	}
+	l.changedLocked()
+	return nil
+}
+
+func (l *Lab) Stop() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.stopLocked()
+	l.changedLocked()
+}
+
+func (l *Lab) stopLocked() {
+	for id, in := range l.inst {
+		delete(l.inst, id) // removed first so the exit watcher ignores it
+		kill(in)
+	}
+	for id := range l.proxies {
+		l.proxies[id].Close()
+		delete(l.proxies, id)
+		delete(l.ports, id)
+	}
+	for _, n := range l.nodes {
+		n.State = "stopped"
+	}
+	l.running = false
+}
+
+// Kill stops a node abruptly (SIGKILL / docker kill), mid-request if it has one.
+func (l *Lab) Kill(id string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	in := l.inst[id]
+	if in == nil {
+		return fmt.Errorf("node %q is not running", id)
+	}
+	in.killed = true
+	kill(in)
+	return nil
+}
+
+func (l *Lab) Restart(id string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := l.nodes[id]
+	if n == nil || !l.running {
+		return fmt.Errorf("start the simulation first")
+	}
+	if in := l.inst[id]; in != nil {
+		delete(l.inst, id)
+		kill(in)
+	}
+	if err := l.startNodeLocked(n); err != nil {
+		return err
+	}
+	l.changedLocked()
+	return nil
+}
+
+// Peers returns the proxy address of every node id calls, as id -> host:port.
+func (l *Lab) Peers(id string) map[string]string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := l.nodes[id]
+	if n == nil {
+		return map[string]string{}
+	}
+	return l.peersLocked(n)
+}
+
+func (l *Lab) peersLocked(n *Node) map[string]string {
+	host := "127.0.0.1"
+	if n.Runtime == "docker" {
+		host = "host.docker.internal"
+	}
+	m := map[string]string{}
+	for _, e := range l.edges {
+		if p := l.ports[e.ID]; e.From == n.ID && p != 0 {
+			m[e.To] = net.JoinHostPort(host, strconv.Itoa(p))
+		}
+	}
+	return m
+}
+
+// startOrderLocked orders nodes so each starts after the nodes it calls; cycles go last.
+func (l *Lab) startOrderLocked() []string {
+	waiting := map[string]int{}
+	callers := map[string][]string{}
+	for id := range l.nodes {
+		waiting[id] = 0
+	}
+	for _, e := range l.edges {
+		waiting[e.From]++
+		callers[e.To] = append(callers[e.To], e.From)
+	}
+	var ready, order []string
+	for id, w := range waiting {
+		if w == 0 {
+			ready = append(ready, id)
+		}
+	}
+	for len(ready) > 0 {
+		slices.Sort(ready)
+		id := ready[0]
+		ready = ready[1:]
+		order = append(order, id)
+		delete(waiting, id)
+		for _, c := range callers[id] {
+			if waiting[c]--; waiting[c] == 0 {
+				ready = append(ready, c)
+			}
+		}
+	}
+	rest := slices.Sorted(func(yield func(string) bool) {
+		for id := range waiting {
+			if !yield(id) {
+				return
+			}
+		}
+	})
+	return append(order, rest...)
+}
+
+func (l *Lab) startNodeLocked(n *Node) error {
+	var peers []string
+	for id, addr := range l.peersLocked(n) {
+		peers = append(peers, id+"="+addr)
+	}
+	slices.Sort(peers)
+	agent := l.AgentURL
+	if n.Runtime == "docker" {
+		agent = strings.Replace(agent, "127.0.0.1", "host.docker.internal", 1)
+	}
+	env := map[string]string{"NODELAB_NODE_ID": n.ID, "NODELAB_PEERS": strings.Join(peers, ","), "NODELAB_AGENT": agent}
+	for k, v := range n.Env {
+		env[k] = v
+	}
+
+	in := &instance{}
+	if n.Runtime == "process" {
+		port, err := freePort()
+		if err != nil {
+			return err
+		}
+		in.port = port
+		env["NODELAB_PORT"] = strconv.Itoa(port)
+		env["NODELAB_LISTEN"] = "127.0.0.1:" + strconv.Itoa(port)
+		args := n.Command
+		if len(args) == 0 {
+			args = append(slices.Clone(l.WorkCmd), n.Role)
+		}
+		in.cmd = exec.Command(args[0], args[1:]...)
+		in.cmd.Env = os.Environ()
+		for k, v := range env {
+			in.cmd.Env = append(in.cmd.Env, k+"="+v)
+		}
+		in.cmd.Stdout, in.cmd.Stderr = os.Stdout, os.Stderr // shortcut: logs go to the server console; M2 adds per-node log capture
+		if err := in.cmd.Start(); err != nil {
+			return err
+		}
+		go func() { in.cmd.Wait(); l.exited(n.ID, in) }()
+	} else {
+		in.name = "nodelab-" + n.ID
+		env["NODELAB_PORT"] = containerPort
+		env["NODELAB_LISTEN"] = "0.0.0.0:" + containerPort
+		exec.Command("docker", "rm", "-f", in.name).Run() // clear a leftover from a crash or a restart
+		args := []string{"run", "-d", "--rm", "--name", in.name, "-p", "127.0.0.1::" + containerPort}
+		for k, v := range env {
+			args = append(args, "-e", k+"="+v)
+		}
+		image, cmdArgs := n.Image, n.Command
+		if image == "" {
+			image, cmdArgs = l.Image, []string{"work", n.Role}
+		}
+		args = append(append(args, image), cmdArgs...)
+		// shortcut: docker calls run under the lab lock, so the API waits ~1s per container start; move off-lock if it gets sluggish
+		if out, err := exec.Command("docker", args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("docker run: %s", strings.TrimSpace(string(out)))
+		}
+		out, err := exec.Command("docker", "port", in.name, containerPort).Output()
+		if err != nil {
+			return fmt.Errorf("docker port: %w", err)
+		}
+		line := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0]) // e.g. 127.0.0.1:54321
+		if in.port, err = strconv.Atoi(line[strings.LastIndex(line, ":")+1:]); err != nil {
+			return fmt.Errorf("docker port output %q: %w", line, err)
+		}
+		go func() { exec.Command("docker", "wait", in.name).Run(); l.exited(n.ID, in) }()
+	}
+	l.inst[n.ID] = in
+	n.State = "running"
+	return nil
+}
+
+func (l *Lab) exited(id string, in *instance) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.inst[id] != in {
+		return // replaced by a restart, or the lab was stopped
+	}
+	delete(l.inst, id)
+	if n := l.nodes[id]; n != nil {
+		n.State = "exited"
+		if in.killed {
+			n.State = "killed"
+		}
+	}
+	l.changedLocked()
+}
+
+func kill(in *instance) {
+	if in.cmd != nil {
+		in.cmd.Process.Kill()
+	} else {
+		exec.Command("docker", "kill", in.name).Run()
+	}
+}
+
+func freePort() (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port, nil
+}
+
+// startProxyLocked listens for e.From's calls to e.To, applies e's faults, and reports each message.
+// shortcut: HTTP only, which every built-in workload speaks; raw TCP edges come with bring-your-own protocols.
+func (l *Lab) startProxyLocked(e *Edge) error {
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // shortcut: loopback only; M4 binds the LAN for cross-host edges
+	if err != nil {
+		return err
+	}
+	id, to := e.ID, e.To
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		l.mu.Lock()
+		var latency, drop, port int
+		var partitioned bool
+		if e := l.edges[id]; e != nil {
+			latency, drop, partitioned = e.LatencyMs, e.DropPct, e.Partitioned
+		}
+		if in := l.inst[to]; in != nil {
+			port = in.port
+		}
+		l.mu.Unlock()
+
+		time.Sleep(time.Duration(latency) * time.Millisecond)
+		if partitioned || rand.IntN(100) < drop {
+			l.report(id, r, 0, start)
+			// shortcut: a real partition blackholes packets; resetting the connection fails fast and keeps the demo snappy
+			if c, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				c.Close()
+			}
+			return
+		}
+		if port == 0 {
+			l.report(id, r, http.StatusBadGateway, start)
+			http.Error(w, "node is down", http.StatusBadGateway)
+			return
+		}
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		target := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
+		(&httputil.ReverseProxy{
+			Rewrite:      func(pr *httputil.ProxyRequest) { pr.SetURL(target); pr.Out.Host = pr.In.Host },
+			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { w.WriteHeader(http.StatusBadGateway) },
+		}).ServeHTTP(sw, r)
+		l.report(id, r, sw.status, start)
+	})}
+	go func() {
+		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(os.Stderr, "proxy %s: %v\n", id, err)
+		}
+	}()
+	l.proxies[id] = srv
+	l.ports[id] = ln.Addr().(*net.TCPAddr).Port
+	return nil
+}
+
+func (l *Lab) report(edge string, r *http.Request, status int, start time.Time) {
+	l.emit(Event{Type: "msg", Edge: edge, Method: r.Method, Path: r.URL.Path, Status: status, Ms: time.Since(start).Milliseconds()})
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) { w.status = code; w.ResponseWriter.WriteHeader(code) }

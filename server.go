@@ -1,0 +1,132 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
+
+	"github.com/Jmarquez03/nodelab/internal/sim"
+	"github.com/Jmarquez03/nodelab/web"
+)
+
+func handler(l *sim.Lab) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, l.State()) })
+	mux.HandleFunc("GET /api/peers", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, l.Peers(r.URL.Query().Get("node"))) })
+	mux.HandleFunc("POST /api/start", func(w http.ResponseWriter, r *http.Request) { reply(w, l.Start()) })
+	mux.HandleFunc("POST /api/stop", func(w http.ResponseWriter, r *http.Request) { l.Stop(); reply(w, nil) })
+	mux.HandleFunc("POST /api/nodes", func(w http.ResponseWriter, r *http.Request) {
+		var n sim.Node
+		if readJSON(w, r, &n) {
+			reply(w, l.AddNode(n))
+		}
+	})
+	mux.HandleFunc("POST /api/nodes/{id}/move", func(w http.ResponseWriter, r *http.Request) {
+		var p struct{ X, Y float64 }
+		if readJSON(w, r, &p) {
+			reply(w, l.MoveNode(r.PathValue("id"), p.X, p.Y))
+		}
+	})
+	mux.HandleFunc("POST /api/nodes/{id}/kill", func(w http.ResponseWriter, r *http.Request) { reply(w, l.Kill(r.PathValue("id"))) })
+	mux.HandleFunc("POST /api/nodes/{id}/restart", func(w http.ResponseWriter, r *http.Request) { reply(w, l.Restart(r.PathValue("id"))) })
+	mux.HandleFunc("DELETE /api/nodes/{id}", func(w http.ResponseWriter, r *http.Request) { reply(w, l.DeleteNode(r.PathValue("id"))) })
+	mux.HandleFunc("POST /api/edges", func(w http.ResponseWriter, r *http.Request) {
+		var p struct{ From, To string }
+		if readJSON(w, r, &p) {
+			reply(w, l.AddEdge(p.From, p.To))
+		}
+	})
+	mux.HandleFunc("PUT /api/edges/{id}/faults", func(w http.ResponseWriter, r *http.Request) {
+		var p struct {
+			LatencyMs, DropPct int
+			Partitioned        bool
+		}
+		if readJSON(w, r, &p) {
+			reply(w, l.SetFaults(r.PathValue("id"), p.LatencyMs, p.DropPct, p.Partitioned))
+		}
+	})
+	mux.HandleFunc("DELETE /api/edges/{id}", func(w http.ResponseWriter, r *http.Request) { reply(w, l.DeleteEdge(r.PathValue("id"))) })
+	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		ch, cancel := l.Subscribe()
+		defer cancel()
+		rc := http.NewResponseController(w)
+		send := func(e sim.Event) error {
+			b, _ := json.Marshal(e)
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+				return err
+			}
+			return rc.Flush()
+		}
+		if send(sim.Event{Type: "state", State: l.State()}) != nil {
+			return
+		}
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case e := <-ch:
+				if send(e) != nil {
+					return
+				}
+			}
+		}
+	})
+	dist, _ := fs.Sub(web.Dist, "dist")
+	mux.Handle("/", http.FileServerFS(dist))
+	return localOnly(mux)
+}
+
+// localOnly blocks DNS rebinding (foreign Host) and cross-site requests (foreign Origin):
+// this API can start arbitrary processes, so only this machine's pages may call it.
+func localOnly(next http.Handler) http.Handler {
+	loopback := func(hostport string) bool {
+		h, _, err := net.SplitHostPort(hostport)
+		if err != nil {
+			h = hostport
+		}
+		return h == "localhost" || h == "127.0.0.1" || h == "::1"
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil && h == "host.docker.internal" && r.URL.Path == "/api/peers" {
+			host = "localhost" // containers poll their peers through Docker's host alias
+		}
+		if !loopback(host) {
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+		if o := r.Header.Get("Origin"); o != "" {
+			if u, err := url.Parse(o); err != nil || !loopback(u.Host) {
+				http.Error(w, "forbidden origin", http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(v); err != nil {
+		http.Error(w, "bad json: "+err.Error(), http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func reply(w http.ResponseWriter, err error) {
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
