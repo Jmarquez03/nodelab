@@ -21,6 +21,11 @@ func TestTemplatesLoad(t *testing.T) {
 			t.Fatalf("%s: %v", info.Name, err)
 		}
 	}
+	for _, info := range list {
+		if want := info.Name == "databases" || info.Name == "load-test"; info.NeedsDocker != want {
+			t.Fatalf("%s: needsDocker = %v", info.Name, info.NeedsDocker)
+		}
+	}
 	if _, err := Get("../go.mod"); err == nil {
 		t.Fatal("template name escaped the templates folder")
 	}

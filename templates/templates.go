@@ -18,6 +18,7 @@ const ext = ".nodelab.yaml"
 type Info struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	NeedsDocker bool   `json:"needsDocker"` // has a database or image node, which only runs in Docker
 }
 
 func List() []Info {
@@ -26,7 +27,11 @@ func List() []Info {
 	for _, f := range names {
 		name := strings.TrimSuffix(f, ext)
 		t, _ := Get(name) // shipped templates are parsed in tests
-		out = append(out, Info{Name: name, Description: t.Description})
+		docker := false
+		for _, n := range t.Nodes {
+			docker = docker || n.Image != "" || n.Runtime == "docker" || n.Role == "postgres" || n.Role == "redis"
+		}
+		out = append(out, Info{Name: name, Description: t.Description, NeedsDocker: docker})
 	}
 	return out
 }

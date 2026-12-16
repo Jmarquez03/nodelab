@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Jmarquez03/nodelab/internal/setup"
 	"github.com/Jmarquez03/nodelab/internal/sim"
 )
 
@@ -15,7 +16,7 @@ import (
 func TestBridge(t *testing.T) {
 	l := sim.New(nil, "img", "http://127.0.0.1:1", "docker")
 	l.AddNode(sim.Node{ID: "web1", Role: "web"})
-	srv := httptest.NewServer(handler(l))
+	srv := httptest.NewServer(handler(l, &setup.Setup{Dir: t.TempDir()}))
 	defer srv.Close()
 
 	in := strings.Join([]string{

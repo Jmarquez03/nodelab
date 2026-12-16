@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Jmarquez03/nodelab/internal/agent"
+	"github.com/Jmarquez03/nodelab/internal/setup"
 	"github.com/Jmarquez03/nodelab/internal/sim"
 	"github.com/Jmarquez03/nodelab/internal/work"
 	"github.com/Jmarquez03/nodelab/templates"
@@ -32,8 +33,12 @@ const (
 )
 
 func main() {
+	if len(os.Args) == 1 { // double-clicked
+		serve(true)
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "server" {
-		serve()
+		serve(false)
 		return
 	}
 	if len(os.Args) >= 2 && os.Args[1] == "agent" {
@@ -58,34 +63,61 @@ func main() {
 		}
 		return
 	}
-	fmt.Fprintln(os.Stderr, "usage: nodelab server [file.nodelab.yaml] | nodelab agent --join <host:7071> --token <t> | nodelab mcp [url] | nodelab work <role>")
+	fmt.Fprintln(os.Stderr, "usage: nodelab (no arguments: start and open the UI) | nodelab server [file.nodelab.yaml] | nodelab agent --join <host:7071> --token <t> | nodelab mcp [url] | nodelab work <role>")
 	os.Exit(2)
 }
 
-func serve() {
+// serve runs the control plane. open is double-click mode: show the UI in the browser, and if nodelab is
+// already running, just show that one.
+func serve(open bool) {
 	self, err := os.Executable()
 	if err != nil {
 		log.Fatal(err)
 	}
-	rt, docker := "process", hasImage()
-	if docker {
-		rt = "docker"
-	} else {
-		log.Printf("Docker or the %s image not found; nodes default to processes (build it with: docker build -t %s .)", image, image)
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		log.Fatal(err)
+	}
+	st := &setup.Setup{Dir: filepath.Join(dir, "nodelab"), Image: image, Exe: self}
+	docker := hasImage()
+	rt := st.Load().Runtime // the wizard's choice wins over detection
+	if rt == "" {
+		rt = "process"
+		if docker {
+			rt = "docker"
+		} else {
+			log.Printf("Docker or the %s image not found; nodes default to processes. The setup wizard in the UI can fix this.", image)
+		}
 	}
 	l := sim.New([]string{self, "work"}, image, "http://"+addr, rt)
 	l.SetLocalHost(thisHost("", docker))
 	seed(l)
 
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		if resp, herr := (&http.Client{Timeout: 2 * time.Second}).Get("http://" + addr + "/api/state"); open && herr == nil && resp.StatusCode == http.StatusOK {
+			openBrowser()
+			return
+		}
+		log.Fatal(err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	serveAgents(ctx, l)
-	srv := &http.Server{Addr: addr, Handler: handler(l)}
+	srv := &http.Server{Handler: handler(l, st)}
 	go func() { <-ctx.Done(); l.Stop(); srv.Close() }() // stop nodes so no processes or containers outlive the server
 	log.Printf("nodelab running at http://%s", addr)
-	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	if open {
+		log.Print("close this window to stop nodelab and every node it started")
+		openBrowser()
+	}
+	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+}
+
+func openBrowser() {
+	exec.Command("rundll32", "url.dll,FileProtocolHandler", "http://"+addr+"/").Start()
 }
 
 // seed loads the topology file named after "server", or the web-tier template, so a fresh lab has something to start.

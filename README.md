@@ -16,6 +16,13 @@ go build -o nodelab.exe .
 .\nodelab.exe server
 ```
 
+Or just double-click `nodelab.exe`: it starts the server and opens the UI (or, if nodelab is already running, opens that).
+
+The first time, a setup wizard checks for Docker and offers to install Docker Desktop (with winget) or download the
+workload image, lets you run nodes as Docker containers or plain processes, can add the Windows Firewall rule other
+machines need to join (it asks for admin), and loads a starter lab. Your choices are saved in `%APPDATA%\nodelab\settings.json`;
+the **Setup** button reopens the wizard.
+
 Open http://127.0.0.1:7070 and press **Start**. The `web-tier` template (`client → lb → web1..3`) is preloaded;
 with nothing selected, the side panel loads other templates (`load-test`, `flaky-network`, `databases`)
 and saves or opens your lab as a `*.nodelab.yaml` file. `.\nodelab.exe server mylab.nodelab.yaml` starts with a saved lab.
@@ -27,7 +34,8 @@ Built-in roles: `client`, `load` (virtual users with ramp, spike and wave patter
 (fails with 503 while any node it connects to stops answering), `postgres` and `redis` (Docker, with data volumes).
 Your own images and commands work too; nodes find their peers in `NODELAB_PEERS`.
 
-Nodes run as Docker containers when Docker and the workload image are present, otherwise as processes.
+Nodes run as Docker containers or processes, as chosen in the wizard; before that, as containers when Docker and the
+workload image are present. In process mode the templates that need Docker (databases) are marked.
 To build the image locally:
 
 ```powershell

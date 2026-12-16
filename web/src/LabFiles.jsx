@@ -36,7 +36,7 @@ export function LabFiles({ run }) {
         {templates.map((t) => (
           <li key={t.name}>
             <div>
-              <b>{t.name}</b>
+              <b>{t.name}</b>{t.needsDocker && <span className="tag">needs Docker</span>}
               <p className="hint">{t.description}</p>
             </div>
             <button onClick={() => replaceOk(`the ${t.name} template`) && run(load(`/templates/${t.name}`))}
