@@ -1,0 +1,16 @@
+description: A load generator ramps to 30 users against three web servers that depend on PostgreSQL. Scale the web tier, or kill postgres1 and watch every request fail until it restarts.
+nodes:
+  - {id: load1, role: load, x: 110, y: 260, env: {USERS: "30", PATTERN: ramp, PERIOD_S: "60", THINK_MS: "500", PATHS: "/work=9,/slow=1"}}
+  - {id: lb, role: lb, x: 330, y: 260}
+  - {id: web1, role: web, x: 560, y: 120}
+  - {id: web2, role: web, x: 560, y: 260}
+  - {id: web3, role: web, x: 560, y: 400}
+  - {id: postgres1, role: postgres, x: 790, y: 260}
+edges:
+  - {from: load1, to: lb}
+  - {from: lb, to: web1}
+  - {from: lb, to: web2}
+  - {from: lb, to: web3}
+  - {from: web1, to: postgres1}
+  - {from: web2, to: postgres1}
+  - {from: web3, to: postgres1}

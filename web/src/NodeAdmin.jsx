@@ -163,3 +163,68 @@ export function Terminal({ node }) {
     </>
   )
 }
+
+const PATTERNS = {
+  constant: 'Constant: every user, all the time',
+  ramp: 'Ramp: 0 to all users over one period, then hold',
+  spike: 'Spike: a fifth of the users, all of them for the last 10 s of each period',
+  wave: 'Wave: 0 to all users and back, once per period',
+}
+
+// The load generator's knobs, kept in its env (USERS, PATTERN, PERIOD_S, THINK_MS, PATHS). Mount with key={node.id}.
+export function LoadSettings({ node, run, api }) {
+  const env = node.env || {}
+  const initial = {
+    USERS: env.USERS || '10',
+    PATTERN: env.PATTERN || 'constant',
+    PERIOD_S: env.PERIOD_S || '60',
+    THINK_MS: env.THINK_MS || '1000',
+    PATHS: env.PATHS || '/work',
+  }
+  const [form, setForm] = useState(initial)
+  const dirty = JSON.stringify(form) !== JSON.stringify(initial)
+  const field = (name) => ({ value: form[name], onChange: (ev) => setForm({ ...form, [name]: ev.target.value }) })
+  const save = (ev) => {
+    ev.preventDefault()
+    run(api('PUT', `/nodes/${node.id}`, { ...node, env: { ...env, ...form } }))
+  }
+  return (
+    <form className="settings" onSubmit={save}>
+      <div className="row">
+        <label>Virtual users<input type="number" min="1" max="1000" {...field('USERS')} /></label>
+        <label>Think time (ms)<input type="number" min="0" max="60000" step="100" {...field('THINK_MS')} /></label>
+      </div>
+      <label>Pattern
+        <select {...field('PATTERN')}>
+          {Object.entries(PATTERNS).map(([k, text]) => <option key={k} value={k}>{text}</option>)}
+        </select>
+      </label>
+      {form.PATTERN !== 'constant' && <label>Period (s)<input type="number" min="5" max="3600" {...field('PERIOD_S')} /></label>}
+      <label>Request mix <span className="hint">/path=weight, comma separated</span>
+        <input {...field('PATHS')} spellCheck="false" />
+      </label>
+      <div className="row">
+        <button type="submit" disabled={!dirty}>{node.state === 'running' ? 'Apply and restart' : 'Apply'}</button>
+        {dirty && <button type="button" className="link" onClick={() => setForm(initial)}>Discard</button>}
+      </div>
+    </form>
+  )
+}
+
+// Grows or shrinks the group a node belongs to, e.g. web1, web2, web3. Mount with key={node.id}.
+export function Scale({ prefix, size, run, api }) {
+  const [count, setCount] = useState(String(size))
+  useEffect(() => setCount(String(size)), [size])
+  const scale = (ev) => {
+    ev.preventDefault()
+    run(api('POST', `/groups/${encodeURIComponent(prefix)}/scale`, { count: +count }))
+  }
+  return (
+    <form className="row scale" onSubmit={scale}>
+      <label className="inline">Members of {prefix}*
+        <input type="number" min="1" max="50" value={count} onChange={(ev) => setCount(ev.target.value)} />
+      </label>
+      <button type="submit" disabled={+count === size || !(+count >= 1)}>Scale</button>
+    </form>
+  )
+}

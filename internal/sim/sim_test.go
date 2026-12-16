@@ -265,6 +265,36 @@ func TestDockerDatabases(t *testing.T) {
 		time.Sleep(500 * time.Millisecond)
 	}
 
+	// The web node treats both databases as dependencies: it serves while they answer through
+	// the proxies and fails while one is cut off. This runs its probe against the real servers.
+	appStatus := func() int {
+		var port int
+		for _, n := range l.State().Nodes {
+			if n.ID == "app" {
+				port = n.Port
+			}
+		}
+		resp, err := http.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/work")
+		if err != nil {
+			return 0
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	waitStatus := func(want int, what string) {
+		t.Helper()
+		for deadline := time.Now().Add(15 * time.Second); appStatus() != want; time.Sleep(300 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("web node never answered %d %s (last %d)", want, what, appStatus())
+			}
+		}
+	}
+	waitStatus(200, "with Redis and Postgres up")
+	must(t, l.SetFaults("app__test-redis", 0, 0, true))
+	waitStatus(503, "with Redis cut off")
+	must(t, l.SetFaults("app__test-redis", 0, 0, false))
+	waitStatus(200, "after the partition healed")
+
 	waitFor(t, ch, "a TCP close event with bytes", func(e Event) bool {
 		return e.Method == "TCP" && e.Path == "close" && e.Bytes > 0
 	})
@@ -400,6 +430,45 @@ func TestTopologyRoundTrip(t *testing.T) {
 	}
 	if after := mustJSON(t, l2.State()); after != before {
 		t.Fatal("a rejected topology changed the lab")
+	}
+}
+
+func TestScaleGroup(t *testing.T) {
+	l := New(nil, "img", "http://127.0.0.1:1", "docker")
+	must(t, l.AddNode(Node{ID: "lb", Role: "lb"}))
+	must(t, l.AddNode(Node{ID: "db", Role: "redis"}))
+	for _, id := range []string{"web1", "web2", "web3"} {
+		must(t, l.AddNode(Node{ID: id, Role: "web", Env: map[string]string{"K": "v"}, Y: 100}))
+		must(t, l.AddEdge("lb", id))
+	}
+	must(t, l.AddEdge("web1", "db"))
+	must(t, l.SetFaults("lb__web1", 300, 0, false))
+
+	must(t, l.ScaleGroup("web", 6))
+	g := l.Group("web")
+	if len(g) != 6 || g[5].ID != "web6" || g[5].Env["K"] != "v" {
+		t.Fatalf("after scaling to 6: %+v", g)
+	}
+	edges := map[string]Edge{}
+	for _, e := range l.State().Edges {
+		edges[e.ID] = e
+	}
+	if e, ok := edges["lb__web6"]; !ok || e.LatencyMs != 0 {
+		t.Fatalf("new member's edge from lb: %+v %v (want it, without faults)", e, ok)
+	}
+	if _, ok := edges["web6__db"]; !ok {
+		t.Fatal("new member has no edge to the database")
+	}
+
+	must(t, l.ScaleGroup("web", 2))
+	if g := l.Group("web"); len(g) != 2 || g[1].ID != "web2" {
+		t.Fatalf("after scaling to 2: %+v", g)
+	}
+	if len(l.State().Edges) != 3 { // lb->web1, lb->web2, web1->db
+		t.Fatalf("edges left: %+v", l.State().Edges)
+	}
+	if l.ScaleGroup("nothing", 3) == nil || l.ScaleGroup("web", 0) == nil {
+		t.Fatal("bad scale accepted")
 	}
 }
 
