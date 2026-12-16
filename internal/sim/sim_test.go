@@ -360,6 +360,56 @@ func TestDockerAdmin(t *testing.T) {
 	}
 }
 
+// Export -> YAML -> Load gives back the same lab; a bad topology changes nothing.
+func TestTopologyRoundTrip(t *testing.T) {
+	l := New(nil, "img", "http://127.0.0.1:1", "docker")
+	must(t, l.AddNode(Node{ID: "a", Role: "web", X: 10, Y: 20, Env: map[string]string{"K": "v"}, CPUs: 0.5, MemoryMB: 128}))
+	must(t, l.AddNode(Node{ID: "b", Image: "raftkv:latest", Volume: "/app/data", Command: []string{"--flag", "x"}}))
+	must(t, l.AddNode(Node{ID: "db", Role: "redis"}))
+	must(t, l.AddEdge("a", "b"))
+	must(t, l.AddEdge("a", "db"))
+	must(t, l.SetFaults("a__b", 250, 5, true))
+
+	text := l.Export().YAML()
+	tp, err := ParseTopology(text)
+	must(t, err)
+	l2 := New(nil, "img", "http://127.0.0.1:1", "docker")
+	must(t, l2.Load(tp))
+	got, want := l2.State(), l.State()
+	if b1, b2 := mustJSON(t, got), mustJSON(t, want); b1 != b2 {
+		t.Fatalf("round trip changed the lab\nYAML:\n%s\ngot  %s\nwant %s", text, b1, b2)
+	}
+	if strings.Contains(string(text), "state:") || strings.Contains(string(text), "tcp:") {
+		t.Fatalf("runtime or derived fields leaked into YAML:\n%s", text)
+	}
+
+	before := mustJSON(t, l2.State())
+	for _, bad := range []string{
+		"nodes:\n  - {id: x, role: web}\nedges:\n  - {from: x, to: missing}\n",
+		"nodes:\n  - {id: x, role: web, colour: red}\n",
+		"nodes:\n  - {id: x, role: web}\n  - {id: x, role: lb}\n",
+		"nodes:\n  - {id: x, role: web, runtime: process, cpus: 1}\n",
+	} {
+		tp, err := ParseTopology([]byte(bad))
+		if err == nil {
+			err = l2.Load(tp)
+		}
+		if err == nil {
+			t.Fatalf("accepted a bad topology:\n%s", bad)
+		}
+	}
+	if after := mustJSON(t, l2.State()); after != before {
+		t.Fatal("a rejected topology changed the lab")
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	must(t, err)
+	return string(b)
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {

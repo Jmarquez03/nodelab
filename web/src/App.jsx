@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Resources, Settings, Terminal, Traffic } from './NodeAdmin.jsx'
+import { LabFiles } from './LabFiles.jsx'
 
 const R = 28 // node radius
 const DOT_MS = 700 // how long a message dot takes to cross an edge
@@ -354,6 +355,7 @@ export default function App() {
                 <li><svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="4.5" className="dot fail" /></svg> Message failed or dropped</li>
                 <li><svg width="24" height="12" aria-hidden="true"><line x1="0" y1="6" x2="24" y2="6" className="cut" /></svg> Partitioned edge</li>
               </ul>
+              <LabFiles run={run} />
             </>
           )}
         </aside>

@@ -3,12 +3,14 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
 
 	"github.com/Jmarquez03/nodelab/internal/sim"
+	"github.com/Jmarquez03/nodelab/templates"
 	"github.com/Jmarquez03/nodelab/web"
 )
 
@@ -16,6 +18,32 @@ func handler(l *sim.Lab) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, l.State()) })
 	mux.HandleFunc("GET /api/peers", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, l.Peers(r.URL.Query().Get("node"))) })
+	mux.HandleFunc("GET /api/topology", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/yaml")
+		w.Header().Set("Content-Disposition", `attachment; filename="lab.nodelab.yaml"`)
+		w.Write(l.Export().YAML())
+	})
+	// replaces the whole lab with the YAML in the body; the lab stops first
+	mux.HandleFunc("PUT /api/topology", func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		t, err := sim.ParseTopology(b)
+		if err == nil {
+			err = l.Load(t)
+		}
+		reply(w, err)
+	})
+	mux.HandleFunc("GET /api/templates", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, templates.List()) })
+	mux.HandleFunc("POST /api/templates/{name}", func(w http.ResponseWriter, r *http.Request) {
+		t, err := templates.Get(r.PathValue("name"))
+		if err == nil {
+			err = l.Load(t)
+		}
+		reply(w, err)
+	})
 	mux.HandleFunc("POST /api/start", func(w http.ResponseWriter, r *http.Request) { reply(w, l.Start()) })
 	mux.HandleFunc("POST /api/stop", func(w http.ResponseWriter, r *http.Request) { l.Stop(); reply(w, nil) })
 	mux.HandleFunc("POST /api/nodes", func(w http.ResponseWriter, r *http.Request) {

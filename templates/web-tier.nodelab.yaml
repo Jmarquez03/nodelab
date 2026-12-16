@@ -1,0 +1,12 @@
+description: A client sends requests through a load balancer to three web servers. Kill one and watch traffic reroute.
+nodes:
+  - {id: client, role: client, x: 120, y: 260}
+  - {id: lb, role: lb, x: 360, y: 260}
+  - {id: web1, role: web, x: 620, y: 120}
+  - {id: web2, role: web, x: 620, y: 260}
+  - {id: web3, role: web, x: 620, y: 400}
+edges:
+  - {from: client, to: lb}
+  - {from: lb, to: web1}
+  - {from: lb, to: web2}
+  - {from: lb, to: web3}
