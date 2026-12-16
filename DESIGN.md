@@ -40,6 +40,8 @@ A local lab for building, running, and breaking **real** distributed systems on 
 | 27 | Security | UI and MCP bound to localhost, no login. Agent port on LAN, join token + TLS required. No telemetry |
 | 28 | Toolchain | Claude installs Go via winget. Owner installs Docker Desktop (admin, may reboot). Virtualization confirmed on (hypervisor present) |
 | 29 | Databases | PostgreSQL and Redis as built-in node types (official Docker images, Docker runtime only). Each gets a named Docker volume so data survives Kill/Restart; Delete node asks before removing the volume. Edges into them use the proxy's raw TCP mode: latency, connection drops and partitions apply; the message log shows connections and bytes, not queries. Peers see them as `NODELAB_PEERS` entries like any node. No built-in `store` role: the owner's Raft KV store is the distributed database |
+| 30 | Agents (M4) | Agents dial the server's agent port (`:7071`, LAN) over TLS. The join token is `<secret>.<cert sha256>`: the agent pins the server's self-signed cert, the server checks the secret. Cert and token live in the user config dir so joins survive restarts. Heartbeat every 1 s; a host silent for 3 s is lost |
+| 31 | Host loss (M4) | Nodes on a lost host are marked lost, not rescheduled: failover is the workload's job (lb, Raft), which is what the lab exists to show. Placement is an explicit `host` per node; empty means this machine. Tested with a second agent on loopback |
 
 ## Milestones
 

@@ -57,6 +57,20 @@ Tools: `get_topology`, `load_topology`, `create_node`, `update_node`, `delete_no
 
 The endpoint only answers requests from this machine.
 
+## Add another machine (in progress, M4)
+
+`nodelab server` also listens on port 7071 for agents on other machines and prints a join command:
+
+```
+other machines join with: nodelab agent --join 192.168.1.20:7071 --token 3f9c…e1.8a41…07
+```
+
+Run that on the other machine with the same `nodelab.exe`. Windows asks once to allow nodelab through the firewall on the server; allow private networks. The agent sends a heartbeat every second, and the server marks a machine lost after 3 s of silence. Joined machines appear under `hosts` in `/api/state`, at `/api/hosts`, and in the `list_hosts` MCP tool.
+
+The token holds a secret and the fingerprint of the server's self-signed certificate. The agent refuses any server whose certificate doesn't match, and the server refuses heartbeats without the secret. Both are stored in `%APPDATA%\nodelab`; delete that folder to make a new token.
+
+Running nodes on joined machines comes next.
+
 ## Test
 
 ```powershell

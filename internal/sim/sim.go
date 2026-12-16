@@ -68,6 +68,7 @@ type State struct {
 	DefaultRuntime string `json:"defaultRuntime"`
 	Nodes          []Node `json:"nodes"`
 	Edges          []Edge `json:"edges"`
+	Hosts          []Host `json:"hosts"`
 }
 
 // Event is pushed to subscribers: a full state snapshot or one proxied message.
@@ -97,6 +98,7 @@ type Lab struct {
 	proxies map[string]io.Closer // *http.Server, or *tcpProxy for edges into databases
 	ports   map[string]int       // edge ID -> proxy port
 	logs    map[string]*logBuf
+	hosts   map[string]*Host
 
 	subMu   sync.Mutex
 	subs    map[chan Event]struct{}
@@ -118,7 +120,7 @@ func New(workCmd []string, image, agentURL, defaultRuntime string) *Lab {
 	return &Lab{
 		WorkCmd: workCmd, Image: image, AgentURL: agentURL, DefaultRuntime: defaultRuntime,
 		nodes: map[string]*Node{}, edges: map[string]*Edge{}, inst: map[string]*instance{},
-		proxies: map[string]io.Closer{}, ports: map[string]int{}, logs: map[string]*logBuf{}, subs: map[chan Event]struct{}{}, history: map[string][]Event{},
+		proxies: map[string]io.Closer{}, ports: map[string]int{}, logs: map[string]*logBuf{}, hosts: map[string]*Host{}, subs: map[chan Event]struct{}{}, history: map[string][]Event{},
 	}
 }
 
@@ -166,7 +168,7 @@ func (l *Lab) State() *State {
 }
 
 func (l *Lab) snapshotLocked() *State {
-	s := &State{Running: l.running, DefaultRuntime: l.DefaultRuntime, Nodes: []Node{}, Edges: []Edge{}}
+	s := &State{Running: l.running, DefaultRuntime: l.DefaultRuntime, Nodes: []Node{}, Edges: []Edge{}, Hosts: l.hostsLocked()}
 	for _, n := range l.nodes {
 		s.Nodes = append(s.Nodes, *n)
 	}
