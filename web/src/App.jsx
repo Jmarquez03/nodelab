@@ -5,6 +5,14 @@ const DOT_MS = 700 // how long a message dot takes to cross an edge
 const DOT_LIMIT = 20 // above this many msgs/s an edge shows thickness + rate instead of dots
 const DRAG_SLOP = 4 // px of movement before a press becomes a drag
 const ROLES = ['client', 'lb', 'web']
+const DATABASES = ['postgres', 'redis'] // always Docker containers, with a data volume
+const kb = (n) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} kB`)
+// one line in an edge's message log; TCP edges report connections, not requests
+const describe = (m) => {
+  if (m.method !== 'TCP') return `${m.method} ${m.path} → ${m.status || 'dropped'} · ${m.ms}ms`
+  if (m.path === 'connect') return `TCP connect → ${m.status === 200 ? 'open' : m.status ? 'node down' : 'refused'}`
+  return `TCP close · ${kb(m.bytes || 0)} · ${m.ms}ms${m.status ? '' : ' · cut by partition'}`
+}
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 const isOk = (status) => status >= 200 && status < 400
 const kind = (n) => n.role || n.image?.replace(/:latest$/, '') || 'custom'
@@ -116,7 +124,8 @@ export default function App() {
   const addNode = (role) => {
     let i = 1
     while (byId[role + i]) i++
-    run(api('POST', '/nodes', { id: role + i, role, runtime: lab.defaultRuntime, x: 80 + Math.random() * 500, y: 80 + Math.random() * 350 }))
+    const runtime = DATABASES.includes(role) ? undefined : lab.defaultRuntime // the server runs databases in Docker
+    run(api('POST', '/nodes', { id: role + i, role, runtime, x: 80 + Math.random() * 500, y: 80 + Math.random() * 350 }))
   }
 
   const activate = (fn) => (ev) => {
@@ -146,6 +155,10 @@ export default function App() {
         </button>
         <span className="sep" />
         {ROLES.map((r) => (
+          <button key={r} onClick={() => addNode(r)}>Add {r}</button>
+        ))}
+        <span className="sep" />
+        {DATABASES.map((r) => (
           <button key={r} onClick={() => addNode(r)}>Add {r}</button>
         ))}
         <button aria-pressed={connect !== undefined} onClick={() => setConnect(connect === undefined ? null : undefined)}>
@@ -290,11 +303,14 @@ export default function App() {
           {selEdge && (
             <>
               <h2>{selEdge.from} → {selEdge.to}</h2>
+              {selEdge.tcp && (
+                <p className="meta">Raw TCP into a database. Latency delays each chunk sent to {selEdge.to}, drops refuse new connections, and a partition cuts open ones.</p>
+              )}
               <label>Added latency (ms)
                 <input type="number" min="0" max="60000" step="50" value={selEdge.latencyMs}
                   onChange={(ev) => setFaults(selEdge, { latencyMs: +ev.target.value || 0 })} />
               </label>
-              <label>Dropped messages (%)
+              <label>{selEdge.tcp ? 'Refused connections (%)' : 'Dropped messages (%)'}
                 <input type="number" min="0" max="100" value={selEdge.dropPct}
                   onChange={(ev) => setFaults(selEdge, { dropPct: +ev.target.value || 0 })} />
               </label>
@@ -306,12 +322,12 @@ export default function App() {
                 <button className="danger" onClick={() => { setSel(null); run(api('DELETE', `/edges/${selEdge.id}`)) }}>Delete edge</button>
               </div>
               <h3>Messages</h3>
-              {(logs.current[selEdge.id] || []).length === 0 && <p className="hint">No messages yet.</p>}
+              {(logs.current[selEdge.id] || []).length === 0 && (
+                <p className="hint">{selEdge.tcp ? 'No connections yet.' : 'No messages yet.'}</p>
+              )}
               <ol className="log">
                 {(logs.current[selEdge.id] || []).map((m, i) => (
-                  <li key={i} className={isOk(m.status) ? '' : 'fail'}>
-                    {m.method} {m.path} → {m.status || 'dropped'} · {m.ms}ms
-                  </li>
+                  <li key={i} className={isOk(m.status) ? '' : 'fail'}>{describe(m)}</li>
                 ))}
               </ol>
             </>

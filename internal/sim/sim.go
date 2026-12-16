@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -35,6 +36,18 @@ type Node struct {
 	Port    int               `json:"port,omitempty"` // while running: where clients on this machine reach it (127.0.0.1:port)
 }
 
+// databases are built-in roles that run an official image (Docker only). Edges into them use the raw TCP proxy.
+var databases = map[string]struct {
+	image, port, volume string
+	args                []string
+	env                 map[string]string
+}{
+	"postgres": {image: "postgres:17-alpine", port: "5432", volume: "/var/lib/postgresql/data",
+		env: map[string]string{"POSTGRES_PASSWORD": "nodelab"}}, // shortcut: fixed password; fine while everything binds to 127.0.0.1
+	"redis": {image: "redis:7-alpine", port: "6379", volume: "/data",
+		args: []string{"redis-server", "--appendonly", "yes"}}, // append-only file, so a kill loses nothing acknowledged
+}
+
 // VolumeName is the Docker volume holding a node's data.
 func VolumeName(id string) string { return "nodelab-" + id }
 
@@ -45,6 +58,7 @@ type Edge struct {
 	LatencyMs   int    `json:"latencyMs"`
 	DropPct     int    `json:"dropPct"`
 	Partitioned bool   `json:"partitioned"`
+	TCP         bool   `json:"tcp,omitempty"` // into a database: raw TCP proxy instead of HTTP
 }
 
 type State struct {
@@ -63,6 +77,7 @@ type Event struct {
 	Path   string `json:"path,omitempty"`
 	Status int    `json:"status"` // 0 = dropped by a fault
 	Ms     int64  `json:"ms"`
+	Bytes  int64  `json:"bytes,omitempty"` // TCP edges: bytes both ways when a connection closes
 }
 
 type Lab struct {
@@ -76,7 +91,7 @@ type Lab struct {
 	nodes   map[string]*Node
 	edges   map[string]*Edge
 	inst    map[string]*instance
-	proxies map[string]*http.Server
+	proxies map[string]io.Closer // *http.Server, or *tcpProxy for edges into databases
 	ports   map[string]int // edge ID -> proxy port
 	logs    map[string]*logBuf
 
@@ -99,7 +114,7 @@ func New(workCmd []string, image, agentURL, defaultRuntime string) *Lab {
 	return &Lab{
 		WorkCmd: workCmd, Image: image, AgentURL: agentURL, DefaultRuntime: defaultRuntime,
 		nodes: map[string]*Node{}, edges: map[string]*Edge{}, inst: map[string]*instance{},
-		proxies: map[string]*http.Server{}, ports: map[string]int{}, logs: map[string]*logBuf{}, subs: map[chan Event]struct{}{},
+		proxies: map[string]io.Closer{}, ports: map[string]int{}, logs: map[string]*logBuf{}, subs: map[chan Event]struct{}{},
 	}
 }
 
@@ -161,10 +176,19 @@ func (l *Lab) AddNode(n Node) error {
 	if !validID.MatchString(n.ID) {
 		return fmt.Errorf("node id must be 1-40 letters, digits, - or _")
 	}
+	db, isDB := databases[n.Role]
 	if n.Runtime == "" {
 		n.Runtime = l.DefaultRuntime
+		if isDB {
+			n.Runtime = "docker"
+		}
+	}
+	if isDB && n.Volume == "" {
+		n.Volume = db.volume
 	}
 	switch {
+	case isDB && (n.Runtime != "docker" || n.Image != "" || len(n.Command) > 0):
+		return fmt.Errorf("%s runs only as its official Docker image; leave runtime, image and command empty", n.Role)
 	case n.Runtime != "docker" && n.Runtime != "process":
 		return fmt.Errorf("runtime must be docker or process")
 	case n.Role == "" && n.Image == "" && len(n.Command) == 0:
@@ -241,7 +265,8 @@ func (l *Lab) AddEdge(from, to string) error {
 	if l.nodes[from] == nil || l.nodes[to] == nil || from == to {
 		return fmt.Errorf("edge needs two different existing nodes")
 	}
-	e := &Edge{ID: from + "__" + to, From: from, To: to}
+	_, intoDB := databases[l.nodes[to].Role]
+	e := &Edge{ID: from + "__" + to, From: from, To: to, TCP: intoDB}
 	if l.edges[e.ID] != nil {
 		return fmt.Errorf("edge %s already exists", e.ID)
 	}
@@ -267,6 +292,9 @@ func (l *Lab) SetFaults(id string, latencyMs, dropPct int, partitioned bool) err
 		return fmt.Errorf("no edge %q", id)
 	}
 	e.LatencyMs, e.DropPct, e.Partitioned = latencyMs, dropPct, partitioned
+	if p, ok := l.proxies[id].(*tcpProxy); ok && partitioned {
+		p.cutAll()
+	}
 	l.changedLocked()
 	return nil
 }
@@ -481,26 +509,34 @@ func (l *Lab) startNodeLocked(n *Node) error {
 		go func() { in.cmd.Wait(); l.exited(n.ID, in) }()
 	} else {
 		in.name = "nodelab-" + n.ID
-		env["NODELAB_PORT"] = containerPort
-		env["NODELAB_LISTEN"] = "0.0.0.0:" + containerPort
+		image, cmdArgs, cport := n.Image, n.Command, containerPort
+		if image == "" {
+			image, cmdArgs = l.Image, []string{"work", n.Role}
+		}
+		if db, ok := databases[n.Role]; ok {
+			image, cmdArgs, cport = db.image, db.args, db.port
+			for k, v := range db.env {
+				if _, set := n.Env[k]; !set {
+					env[k] = v
+				}
+			}
+		}
+		env["NODELAB_PORT"] = cport
+		env["NODELAB_LISTEN"] = "0.0.0.0:" + cport
 		exec.Command("docker", "rm", "-f", in.name).Run() // clear a leftover from a crash or a restart
-		args := []string{"run", "-d", "--rm", "--name", in.name, "-p", "127.0.0.1::" + containerPort}
+		args := []string{"run", "-d", "--rm", "--name", in.name, "-p", "127.0.0.1::" + cport}
 		if n.Volume != "" {
 			args = append(args, "-v", VolumeName(n.ID)+":"+n.Volume) // Docker creates the volume on first use
 		}
 		for k, v := range env {
 			args = append(args, "-e", k+"="+v)
 		}
-		image, cmdArgs := n.Image, n.Command
-		if image == "" {
-			image, cmdArgs = l.Image, []string{"work", n.Role}
-		}
 		args = append(append(args, image), cmdArgs...)
 		// shortcut: docker calls run under the lab lock, so the API waits ~1s per container start; move off-lock if it gets sluggish
 		if out, err := exec.Command("docker", args...).CombinedOutput(); err != nil {
 			return fmt.Errorf("docker run: %s", strings.TrimSpace(string(out)))
 		}
-		out, err := exec.Command("docker", "port", in.name, containerPort).Output()
+		out, err := exec.Command("docker", "port", in.name, cport).Output()
 		if err != nil {
 			return fmt.Errorf("docker port: %w", err)
 		}
@@ -565,20 +601,17 @@ func (l *Lab) startProxyLocked(e *Edge) error {
 		return err
 	}
 	id, to := e.ID, e.To
+	l.ports[id] = ln.Addr().(*net.TCPAddr).Port
+	if e.TCP {
+		p := newTCPProxy(ln)
+		l.proxies[id] = p
+		go l.serveTCP(p, id, to)
+		return nil
+	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		l.mu.Lock()
-		var latency, drop, port int
-		var partitioned bool
-		if e := l.edges[id]; e != nil {
-			latency, drop, partitioned = e.LatencyMs, e.DropPct, e.Partitioned
-		}
-		if in := l.inst[to]; in != nil {
-			port = in.port
-		}
-		l.mu.Unlock()
-
-		time.Sleep(time.Duration(latency) * time.Millisecond)
+		latency, drop, partitioned, port := l.edgeNow(id, to)
+		time.Sleep(latency)
 		if partitioned || rand.IntN(100) < drop {
 			l.report(id, r, 0, start)
 			// shortcut: a real partition blackholes packets; resetting the connection fails fast and keeps the demo snappy
@@ -606,8 +639,20 @@ func (l *Lab) startProxyLocked(e *Edge) error {
 		}
 	}()
 	l.proxies[id] = srv
-	l.ports[id] = ln.Addr().(*net.TCPAddr).Port
 	return nil
+}
+
+// edgeNow reads an edge's current faults and the port its target listens on (0 if down).
+func (l *Lab) edgeNow(id, to string) (latency time.Duration, drop int, partitioned bool, port int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e := l.edges[id]; e != nil {
+		latency, drop, partitioned = time.Duration(e.LatencyMs)*time.Millisecond, e.DropPct, e.Partitioned
+	}
+	if in := l.inst[to]; in != nil {
+		port = in.port
+	}
+	return
 }
 
 func (l *Lab) report(edge string, r *http.Request, status int, start time.Time) {
