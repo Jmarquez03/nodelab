@@ -130,6 +130,9 @@ func handler(l *sim.Lab, st *setup.Setup) http.Handler {
 	})
 	mux.HandleFunc("POST /api/nodes/{id}/kill", func(w http.ResponseWriter, r *http.Request) { reply(w, l.Kill(r.PathValue("id"))) })
 	mux.HandleFunc("POST /api/nodes/{id}/restart", func(w http.ResponseWriter, r *http.Request) { reply(w, l.Restart(r.PathValue("id"))) })
+	mux.HandleFunc("POST /api/nodes/{id}/stop", func(w http.ResponseWriter, r *http.Request) { reply(w, l.Shutdown(r.PathValue("id"))) })
+	mux.HandleFunc("POST /api/nodes/{id}/pause", func(w http.ResponseWriter, r *http.Request) { reply(w, l.Pause(r.PathValue("id"), true)) })
+	mux.HandleFunc("POST /api/nodes/{id}/resume", func(w http.ResponseWriter, r *http.Request) { reply(w, l.Pause(r.PathValue("id"), false)) })
 	mux.HandleFunc("GET /api/nodes/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
 		text, err := l.Logs(r.PathValue("id"))
 		if err != nil {
@@ -157,12 +160,9 @@ func handler(l *sim.Lab, st *setup.Setup) http.Handler {
 		}
 	})
 	mux.HandleFunc("PUT /api/edges/{id}/faults", func(w http.ResponseWriter, r *http.Request) {
-		var p struct {
-			LatencyMs, DropPct int
-			Partitioned        bool
-		}
-		if readJSON(w, r, &p) {
-			reply(w, l.SetFaults(r.PathValue("id"), p.LatencyMs, p.DropPct, p.Partitioned))
+		var f sim.Faults
+		if readJSON(w, r, &f) {
+			reply(w, l.SetFaults(r.PathValue("id"), f))
 		}
 	})
 	mux.HandleFunc("DELETE /api/edges/{id}", func(w http.ResponseWriter, r *http.Request) { reply(w, l.DeleteEdge(r.PathValue("id"))) })

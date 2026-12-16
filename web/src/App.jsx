@@ -155,6 +155,8 @@ export default function App() {
 
   const selNode = sel?.kind === 'node' && byId[sel.id]
   const hostOf = (n) => n.host && (lab.hosts || []).find((h) => h.name === n.host)
+  const up = selNode && ['running', 'paused'].includes(selNode.state)
+  const remote = selNode && hostOf(selNode) && !hostOf(selNode).local // pause and graceful stop work on this machine only
   const selEdge = sel?.kind === 'edge' && lab.edges.find((e) => e.id === sel.id)
   const inbound = selNode ? lab.edges.filter((e) => e.to === selNode.id) : []
   const inSamples = inbound.flatMap((e) => (samples.current[e.id] || []).filter((x) => now - x.t < 10000))
@@ -162,7 +164,9 @@ export default function App() {
   const outSamples = outbound.flatMap((e) => (samples.current[e.id] || []).filter((x) => now - x.t < 10000))
   const group = selNode ? selNode.id.match(/^(.*\D)(\d+)$/)?.[1] : undefined // web3 -> web
   const groupSize = group ? lab.nodes.filter((n) => n.id.startsWith(group) && /^\d+$/.test(n.id.slice(group.length))).length : 0
-  const setFaults = (e, patch) => run(api('PUT', `/edges/${e.id}/faults`, { latencyMs: e.latencyMs, dropPct: e.dropPct, partitioned: e.partitioned, ...patch }))
+  const setFaults = (e, patch) => run(api('PUT', `/edges/${e.id}/faults`, {
+    latencyMs: e.latencyMs, jitterMs: e.jitterMs, dropPct: e.dropPct, partitioned: e.partitioned, bandwidthKBps: e.bandwidthKBps, ...patch,
+  }))
   const width = Math.max(0, ...lab.nodes.map((n) => n.x)) + R + 40
   const height = Math.max(0, ...lab.nodes.map((n) => n.y)) + R + 40
 
@@ -219,8 +223,9 @@ export default function App() {
                 (busy || reduceMotion) && h.length > 0 && `${h.length}/s`,
                 failing > 0 && `${failing} failing`,
                 e.partitioned && 'partitioned',
-                e.latencyMs > 0 && `+${e.latencyMs}ms`,
+                (e.latencyMs > 0 || e.jitterMs > 0) && `+${e.latencyMs}${e.jitterMs > 0 ? '±' + e.jitterMs : ''}ms`,
                 e.dropPct > 0 && `${e.dropPct}% drop`,
+                e.bandwidthKBps > 0 && `${e.bandwidthKBps} KB/s`,
               ].filter(Boolean).join(' · ')
               return (
                 <g key={e.id} className={'edge' + (sel?.id === e.id ? ' selected' : '')}
@@ -298,7 +303,13 @@ export default function App() {
                 <p className="meta">Data volume <code>nodelab-{selNode.id}</code> at <code>{selNode.volume}</code>, kept across kill and restart</p>
               )}
               <div className="row">
-                <button disabled={selNode.state !== 'running'} onClick={() => run(api('POST', `/nodes/${selNode.id}/kill`))}>Kill</button>
+                <button disabled={!up} onClick={() => run(api('POST', `/nodes/${selNode.id}/kill`))}>Kill</button>
+                <button disabled={!up || remote} title="Ask it to stop, so it can finish requests in flight"
+                  onClick={() => run(api('POST', `/nodes/${selNode.id}/stop`))}>Stop</button>
+                <button disabled={!up || remote} title="Freeze it: callers hang instead of failing"
+                  onClick={() => run(api('POST', `/nodes/${selNode.id}/${selNode.state === 'paused' ? 'resume' : 'pause'}`))}>
+                  {selNode.state === 'paused' ? 'Resume' : 'Pause'}
+                </button>
                 <button disabled={!lab.running} onClick={() => run(api('POST', `/nodes/${selNode.id}/restart`))}>Restart</button>
                 {confirmDel !== selNode.id && (
                   <button className="danger" onClick={() => (selNode.volume ? setConfirmDel(selNode.id) : deleteNode(selNode.id, false))}>Delete node</button>
@@ -314,7 +325,8 @@ export default function App() {
                   <button className="link" onClick={() => setConfirmDel(null)}>Cancel</button>
                 </div>
               )}
-              {!lab.running && <p className="hint">Start the lab to kill or restart nodes.</p>}
+              {!lab.running && <p className="hint">Start the lab to stop, pause, kill or restart nodes.</p>}
+              {lab.running && remote && <p className="hint">Stop and Pause work only for nodes on this machine for now.</p>}
               {group && <Scale key={'scale-' + selNode.id} prefix={group} size={groupSize} run={run} api={api} />}
               {selNode.role === 'load' && (
                 <>
@@ -356,15 +368,23 @@ export default function App() {
             <>
               <h2>{selEdge.from} → {selEdge.to}</h2>
               {selEdge.tcp && (
-                <p className="meta">Raw TCP into a database. Latency delays each chunk sent to {selEdge.to}, drops refuse new connections, and a partition cuts open ones.</p>
+                <p className="meta">Raw TCP into a database. Latency and jitter delay each chunk sent to {selEdge.to}, the bandwidth cap applies both ways, drops refuse new connections, and a partition cuts open ones.</p>
               )}
               <label>Added latency (ms)
                 <input type="number" min="0" max="60000" step="50" value={selEdge.latencyMs}
                   onChange={(ev) => setFaults(selEdge, { latencyMs: +ev.target.value || 0 })} />
               </label>
+              <label>Jitter (± ms)
+                <input type="number" min="0" max="60000" step="10" value={selEdge.jitterMs}
+                  onChange={(ev) => setFaults(selEdge, { jitterMs: +ev.target.value || 0 })} />
+              </label>
               <label>{selEdge.tcp ? 'Refused connections (%)' : 'Dropped messages (%)'}
                 <input type="number" min="0" max="100" value={selEdge.dropPct}
                   onChange={(ev) => setFaults(selEdge, { dropPct: +ev.target.value || 0 })} />
+              </label>
+              <label>Bandwidth cap (KB/s, 0 for none)
+                <input type="number" min="0" max="1000000" step="10" value={selEdge.bandwidthKBps}
+                  onChange={(ev) => setFaults(selEdge, { bandwidthKBps: +ev.target.value || 0 })} />
               </label>
               <label className="check">
                 <input type="checkbox" checked={selEdge.partitioned} onChange={(ev) => setFaults(selEdge, { partitioned: ev.target.checked })} />

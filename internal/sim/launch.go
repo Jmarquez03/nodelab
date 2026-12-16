@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Spec is everything a machine needs to start one node. The server builds it; this machine or an agent runs it.
@@ -30,16 +31,58 @@ type Spec struct {
 
 // Proc is a started node: a process or a container on this machine.
 type Proc struct {
-	Port int // where this machine reaches it
-	cmd  *exec.Cmd
-	name string // docker: container name
+	Port   int // where this machine reaches it
+	cmd    *exec.Cmd
+	done   chan struct{} // process: closed when it exits
+	name   string        // docker: container name
+	paused bool
 }
 
 func (p *Proc) Kill() {
 	if p.cmd != nil {
-		p.cmd.Process.Kill()
+		p.cmd.Process.Kill() // works on a suspended process too
 	} else {
+		if p.paused {
+			exec.Command("docker", "unpause", p.name).Run() // docker refuses to kill a paused container
+		}
 		exec.Command("docker", "kill", p.name).Run()
+	}
+}
+
+// Pause freezes the node (docker pause, or suspending the process) or thaws it.
+func (p *Proc) Pause(on bool) error {
+	if on == p.paused {
+		return nil
+	}
+	if p.cmd != nil {
+		if err := suspend(p.cmd.Process, on); err != nil {
+			return err
+		}
+	} else {
+		verb := map[bool]string{true: "pause", false: "unpause"}[on]
+		if out, err := exec.Command("docker", verb, p.name).CombinedOutput(); err != nil {
+			return fmt.Errorf("docker %s: %s", verb, strings.TrimSpace(string(out)))
+		}
+	}
+	p.paused = on
+	return nil
+}
+
+// Stop asks the node to shut down (SIGTERM, or Ctrl+Break for a process) and kills it after grace.
+// Resume a paused node first: a frozen node cannot handle the signal.
+func (p *Proc) Stop(grace time.Duration) {
+	if p.cmd == nil {
+		exec.Command("docker", "stop", "-t", strconv.Itoa(int(grace.Seconds())), p.name).Run()
+		return
+	}
+	if interrupt(p.cmd.Process) != nil {
+		p.Kill() // e.g. nodelab has no console to send Ctrl+Break through
+		return
+	}
+	select {
+	case <-p.done:
+	case <-time.After(grace):
+		p.Kill()
 	}
 }
 
@@ -70,10 +113,12 @@ func Launch(s Spec, workCmd []string, out io.Writer, exited func()) (*Proc, erro
 			p.cmd.Env = append(p.cmd.Env, k+"="+v)
 		}
 		p.cmd.Stdout, p.cmd.Stderr = out, out
+		p.cmd.SysProcAttr = procAttr()
+		p.done = make(chan struct{})
 		if err := p.cmd.Start(); err != nil {
 			return nil, err
 		}
-		go func() { p.cmd.Wait(); exited() }()
+		go func() { p.cmd.Wait(); close(p.done); exited() }()
 		return p, nil
 	}
 

@@ -83,7 +83,7 @@ func TestBuildAndDiagnose(t *testing.T) {
 		have[tl.Name] = true
 	}
 	for _, want := range []string{"get_topology", "load_topology", "create_node", "update_node", "delete_node", "connect", "disconnect",
-		"scale_group", "start_simulation", "stop_simulation", "kill_node", "restart_node", "inject_fault", "clear_fault",
+		"scale_group", "start_simulation", "stop_simulation", "kill_node", "stop_node", "pause_node", "restart_node", "inject_fault", "clear_fault",
 		"start_load", "stop_load", "get_logs", "get_metrics", "get_messages", "list_hosts", "exec_in_node"} {
 		if !have[want] {
 			t.Errorf("missing tool %s", want)

@@ -34,7 +34,7 @@ aside label { display: flex; flex-direction: column; gap: 4px; margin: 12px 0; c
 aside label.check { flex-direction: row; align-items: center; gap: 8px; color: inherit; }
 aside input[type="number"] { font: inherit; min-height: 36px; padding: 0 8px; border-radius: 8px; border: 1px solid #39404d; background: #1a1e25; color: inherit; }
 aside input[type="checkbox"] { width: 16px; height: 16px; }
-.row { display: flex; gap: 8px; margin-top: 16px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .log { list-style: none; padding: 0; margin: 0; font: 12px/1.7 ui-monospace, monospace; font-variant-numeric: tabular-nums; }
 .log .fail { color: #ff9b9b; }
 .nodelog { margin: 0; max-height: 360px; overflow: auto; padding: 8px 10px; border-radius: 8px; background: #0d1015; border: 1px solid #262c36; font: 12px/1.6 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; color: #c7cdd6; }
@@ -102,6 +102,9 @@ aside select { font: inherit; min-height: 36px; padding: 0 8px; border-radius: 8
 .node.starting circle { stroke: #5b8def; stroke-dasharray: 3 3; }
 .node.lost circle { stroke: #8a8f98; stroke-dasharray: 1 5; stroke-linecap: round; }
 .node.lost text { fill: #9aa3b2; }
+.node.paused circle { stroke: #6fb7d9; stroke-width: 3; }
+.node.stopping circle { stroke: #d68a45; stroke-dasharray: 6 3; }
+.node.stopped circle { stroke: #8a8f98; }
 aside .meta.warn { padding: 8px 10px; border-radius: 8px; background: #2b2615; color: #f2d98a; }
 aside select { font: inherit; min-height: 36px; padding: 0 8px; border-radius: 8px; border: 1px solid #39404d; background: #1a1e25; color: inherit; }
 .hosts { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }

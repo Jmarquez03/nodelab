@@ -3,6 +3,7 @@ package work
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,11 +13,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -24,6 +27,14 @@ func Run(role string) error {
 	id := os.Getenv("NODELAB_NODE_ID")
 	log.SetPrefix("[" + id + "] ")
 	peers := watchPeers(id)
+	if role == "client" || role == "load" {
+		go func() { // nothing to drain; exit at once (as PID 1 in a container, SIGTERM is otherwise ignored)
+			c := make(chan os.Signal, 1)
+			signal.Notify(c, os.Interrupt, syscall.SIGTERM)
+			<-c
+			os.Exit(0)
+		}()
+	}
 	switch role {
 	case "web":
 		return web(id, peers)
@@ -81,7 +92,7 @@ func web(id string, peers *peerSet) error {
 		time.Sleep(time.Duration(ms) * time.Millisecond)
 		fmt.Fprintf(w, "handled by %s\n", id)
 	})
-	return http.ListenAndServe(os.Getenv("NODELAB_LISTEN"), mux)
+	return serve(mux)
 }
 
 // probe checks that a dependency answers, without knowing what it is. First it sends a PostgreSQL
@@ -142,7 +153,7 @@ func lb(peers *peerSet) error {
 		}
 		http.Error(w, "no healthy backend", http.StatusServiceUnavailable)
 	})
-	return http.ListenAndServe(os.Getenv("NODELAB_LISTEN"), mux)
+	return serve(mux)
 }
 
 // client sends RATE requests per second (default 5) round-robin across its peers.
@@ -218,4 +229,26 @@ func watchPeers(id string) *peerSet {
 		}
 	}()
 	return p
+}
+
+// serve answers until the node is asked to stop (SIGTERM, or Ctrl+Break on Windows), then lets
+// requests in flight finish for up to 10 s: a graceful stop, unlike a kill.
+func serve(h http.Handler) error {
+	srv := &http.Server{Addr: os.Getenv("NODELAB_LISTEN"), Handler: h}
+	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	drained := make(chan struct{})
+	go func() {
+		<-stop.Done()
+		log.Print("stopping: finishing requests in flight")
+		ctx, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		srv.Shutdown(ctx)
+		close(drained)
+	}()
+	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+		return err
+	}
+	<-drained // ListenAndServe returns as soon as Shutdown starts; exiting now would cut requests off
+	return nil
 }

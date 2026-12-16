@@ -85,6 +85,9 @@ func TestRemoteNodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "w1 and c2 running on box2", func() bool { return state(l, "w1") == "running" && state(l, "c2") == "running" })
+	if err := l.Pause("w1", true); err == nil || !strings.Contains(err.Error(), "box2") {
+		t.Fatalf("pausing a remote node: %v (want a clear refusal)", err)
+	}
 	for _, e := range l.State().Edges {
 		waitFor(t, e.From+" -> "+e.To+" answering 200", func() bool {
 			msgs, _ := l.Messages(e.ID, 5)

@@ -33,7 +33,9 @@ with nothing selected, the side panel loads other templates (`load-test`, `flaky
 and saves or opens your lab as a `*.nodelab.yaml` file. `.\nodelab.exe server mylab.nodelab.yaml` starts with a saved lab.
 
 Click a node for its traffic, CPU and memory, logs, a terminal, its settings, and scaling its group
-(`web1, web2, ...`). Click an edge to add latency, drop messages, or partition it.
+(`web1, web2, ...`). Node faults: **Kill** (a crash), **Stop** (SIGTERM, or Ctrl+Break for a process, so it can finish
+requests in flight; killed after 10 s), and **Pause** (frozen: callers hang instead of failing fast). Stop and Pause work
+for nodes on this machine for now. Click an edge to add latency and jitter, drop messages, cap bandwidth, or partition it.
 
 Built-in roles: `client`, `load` (virtual users with ramp, spike and wave patterns), `lb`, `web`
 (fails with 503 while any node it connects to stops answering), `postgres` and `redis` (Docker, with data volumes).

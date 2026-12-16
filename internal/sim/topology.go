@@ -54,7 +54,7 @@ func (l *Lab) Load(t Topology) error {
 		if err := scratch.AddEdge(e.From, e.To); err != nil {
 			return fmt.Errorf("edge %s -> %s: %w", e.From, e.To, err)
 		}
-		if err := scratch.SetFaults(e.From+"__"+e.To, e.LatencyMs, e.DropPct, e.Partitioned); err != nil {
+		if err := scratch.SetFaults(e.From+"__"+e.To, e.Faults); err != nil {
 			return fmt.Errorf("edge %s -> %s: %w", e.From, e.To, err)
 		}
 	}
