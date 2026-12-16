@@ -403,6 +403,45 @@ func TestTopologyRoundTrip(t *testing.T) {
 	}
 }
 
+func TestScaleGroup(t *testing.T) {
+	l := New(nil, "img", "http://127.0.0.1:1", "docker")
+	must(t, l.AddNode(Node{ID: "lb", Role: "lb"}))
+	must(t, l.AddNode(Node{ID: "db", Role: "redis"}))
+	for _, id := range []string{"web1", "web2", "web3"} {
+		must(t, l.AddNode(Node{ID: id, Role: "web", Env: map[string]string{"K": "v"}, Y: 100}))
+		must(t, l.AddEdge("lb", id))
+	}
+	must(t, l.AddEdge("web1", "db"))
+	must(t, l.SetFaults("lb__web1", 300, 0, false))
+
+	must(t, l.ScaleGroup("web", 6))
+	g := l.Group("web")
+	if len(g) != 6 || g[5].ID != "web6" || g[5].Env["K"] != "v" {
+		t.Fatalf("after scaling to 6: %+v", g)
+	}
+	edges := map[string]Edge{}
+	for _, e := range l.State().Edges {
+		edges[e.ID] = e
+	}
+	if e, ok := edges["lb__web6"]; !ok || e.LatencyMs != 0 {
+		t.Fatalf("new member's edge from lb: %+v %v (want it, without faults)", e, ok)
+	}
+	if _, ok := edges["web6__db"]; !ok {
+		t.Fatal("new member has no edge to the database")
+	}
+
+	must(t, l.ScaleGroup("web", 2))
+	if g := l.Group("web"); len(g) != 2 || g[1].ID != "web2" {
+		t.Fatalf("after scaling to 2: %+v", g)
+	}
+	if len(l.State().Edges) != 3 { // lb->web1, lb->web2, web1->db
+		t.Fatalf("edges left: %+v", l.State().Edges)
+	}
+	if l.ScaleGroup("nothing", 3) == nil || l.ScaleGroup("web", 0) == nil {
+		t.Fatal("bad scale accepted")
+	}
+}
+
 func mustJSON(t *testing.T, v any) string {
 	t.Helper()
 	b, err := json.Marshal(v)

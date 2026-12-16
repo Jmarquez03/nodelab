@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { Resources, Settings, Terminal, Traffic } from './NodeAdmin.jsx'
+import { LoadSettings, Resources, Scale, Settings, Terminal, Traffic } from './NodeAdmin.jsx'
 import { LabFiles } from './LabFiles.jsx'
 
 const R = 28 // node radius
 const DOT_MS = 700 // how long a message dot takes to cross an edge
 const DOT_LIMIT = 20 // above this many msgs/s an edge shows thickness + rate instead of dots
 const DRAG_SLOP = 4 // px of movement before a press becomes a drag
-const ROLES = ['client', 'lb', 'web']
+const ROLES = ['client', 'load', 'lb', 'web']
 const DATABASES = ['postgres', 'redis'] // always Docker containers, with a data volume
 const kb = (n) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} kB`)
 // one line in an edge's message log; TCP edges report connections, not requests
@@ -149,6 +149,10 @@ export default function App() {
   const selEdge = sel?.kind === 'edge' && lab.edges.find((e) => e.id === sel.id)
   const inbound = selNode ? lab.edges.filter((e) => e.to === selNode.id) : []
   const inSamples = inbound.flatMap((e) => (samples.current[e.id] || []).filter((x) => now - x.t < 10000))
+  const outbound = selNode ? lab.edges.filter((e) => e.from === selNode.id) : []
+  const outSamples = outbound.flatMap((e) => (samples.current[e.id] || []).filter((x) => now - x.t < 10000))
+  const group = selNode ? selNode.id.match(/^(.*\D)(\d+)$/)?.[1] : undefined // web3 -> web
+  const groupSize = group ? lab.nodes.filter((n) => n.id.startsWith(group) && /^\d+$/.test(n.id.slice(group.length))).length : 0
   const setFaults = (e, patch) => run(api('PUT', `/edges/${e.id}/faults`, { latencyMs: e.latencyMs, dropPct: e.dropPct, partitioned: e.partitioned, ...patch }))
   const width = Math.max(0, ...lab.nodes.map((n) => n.x)) + R + 40
   const height = Math.max(0, ...lab.nodes.map((n) => n.y)) + R + 40
@@ -296,8 +300,26 @@ export default function App() {
                 </div>
               )}
               {!lab.running && <p className="hint">Start the lab to kill or restart nodes.</p>}
-              <h3>Traffic in</h3>
-              {inbound.length ? <Traffic samples={inSamples} tcp={inbound.some((e) => e.tcp)} /> : <p className="hint">No edges into {selNode.id}.</p>}
+              {group && <Scale key={'scale-' + selNode.id} prefix={group} size={groupSize} run={run} api={api} />}
+              {selNode.role === 'load' && (
+                <>
+                  <h3>Load</h3>
+                  <LoadSettings key={'load-' + selNode.id} node={selNode} run={run} api={api} />
+                </>
+              )}
+              {inbound.length > 0 && (
+                <>
+                  <h3>Traffic in</h3>
+                  <Traffic samples={inSamples} tcp={inbound.every((e) => e.tcp)} />
+                </>
+              )}
+              {outbound.length > 0 && (
+                <>
+                  <h3>Traffic out</h3>
+                  <Traffic samples={outSamples} tcp={outbound.every((e) => e.tcp)} />
+                </>
+              )}
+              {!inbound.length && !outbound.length && <p className="hint">Connect {selNode.id} to see its traffic.</p>}
               <h3>Resources</h3>
               <Resources node={selNode} />
               <h3>Logs</h3>

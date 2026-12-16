@@ -103,6 +103,13 @@ func handler(l *sim.Lab) http.Handler {
 	mux.HandleFunc("DELETE /api/nodes/{id}", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, l.DeleteNode(r.PathValue("id"), r.URL.Query().Get("volume") == "delete"))
 	})
+	// grows or shrinks the nodes named <prefix>1, <prefix>2, ... to count members
+	mux.HandleFunc("POST /api/groups/{prefix}/scale", func(w http.ResponseWriter, r *http.Request) {
+		var p struct{ Count int }
+		if readJSON(w, r, &p) {
+			reply(w, l.ScaleGroup(r.PathValue("prefix"), p.Count))
+		}
+	})
 	mux.HandleFunc("POST /api/edges", func(w http.ResponseWriter, r *http.Request) {
 		var p struct{ From, To string }
 		if readJSON(w, r, &p) {
