@@ -16,8 +16,16 @@ go build -o nodelab.exe .
 .\nodelab.exe server
 ```
 
-Open http://127.0.0.1:7070 and press **Start**. A demo `client → lb → web1..3` is preloaded.
-Click a node to kill or restart it; click an edge to add latency, drop messages, or partition it.
+Open http://127.0.0.1:7070 and press **Start**. The `web-tier` template (`client → lb → web1..3`) is preloaded;
+with nothing selected, the side panel loads other templates (`load-test`, `flaky-network`, `databases`)
+and saves or opens your lab as a `*.nodelab.yaml` file. `.\nodelab.exe server mylab.nodelab.yaml` starts with a saved lab.
+
+Click a node for its traffic, CPU and memory, logs, a terminal, its settings, and scaling its group
+(`web1, web2, ...`). Click an edge to add latency, drop messages, or partition it.
+
+Built-in roles: `client`, `load` (virtual users with ramp, spike and wave patterns), `lb`, `web`
+(fails with 503 while any node it connects to stops answering), `postgres` and `redis` (Docker, with data volumes).
+Your own images and commands work too; nodes find their peers in `NODELAB_PEERS`.
 
 Nodes run as Docker containers when Docker and the workload image are present, otherwise as processes.
 To build the image locally:
@@ -26,13 +34,37 @@ To build the image locally:
 docker build -t ghcr.io/jmarquez03/nodelab:latest .
 ```
 
+## Use it from an AI (MCP)
+
+With the server running, nodelab is an MCP server: an AI client can build a lab, run load, inject faults,
+and read metrics, messages and logs to diagnose what broke. Every tool mirrors the HTTP API.
+
+Claude Code, over HTTP:
+
+```powershell
+claude mcp add --transport http nodelab http://127.0.0.1:7070/mcp
+```
+
+Clients that only speak stdio can run `nodelab mcp`, which forwards to the running server:
+
+```json
+{ "mcpServers": { "nodelab": { "command": "C:\\path\\to\\nodelab.exe", "args": ["mcp"] } } }
+```
+
+Tools: `get_topology`, `load_topology`, `create_node`, `update_node`, `delete_node`, `connect`, `disconnect`,
+`scale_group`, `start_simulation`, `stop_simulation`, `kill_node`, `restart_node`, `inject_fault`, `clear_fault`,
+`start_load`, `stop_load`, `get_logs`, `get_metrics`, `get_messages`, `list_hosts`, `exec_in_node`.
+
+The endpoint only answers requests from this machine.
+
 ## Test
 
 ```powershell
 go test ./...
 ```
 
-The integration test starts real node processes, kills one mid-traffic, and partitions an edge.
+The tests start real nodes: they kill one mid-traffic, partition edges, scale groups, drive the MCP tools
+through a build-and-diagnose run, and (with Docker) check volumes, PostgreSQL and Redis through the TCP proxy.
 
 ## UI development
 

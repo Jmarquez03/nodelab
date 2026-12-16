@@ -4,10 +4,10 @@ package work
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
-	"errors"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -84,29 +84,35 @@ func web(id string, peers *peerSet) error {
 	return http.ListenAndServe(os.Getenv("NODELAB_LISTEN"), mux)
 }
 
-// probe checks that a dependency answers, without speaking its protocol. It sends a PostgreSQL
-// SSLRequest, which PostgreSQL answers with one byte. Redis and HTTP servers wait for a line
-// break, so after a short pause it sends one, and they answer with an error line or a 400.
-// A node that is down, or cut off by a partition, answers nothing.
+// probe checks that a dependency answers, without knowing what it is. First it sends a PostgreSQL
+// SSLRequest, which PostgreSQL answers with one byte. Anything else waits for more, so after a
+// short pause it opens a fresh connection and sends PING and a line break: Redis answers +PONG and
+// HTTP servers a 400. (A fresh one, because Redis stops answering a connection that sent the
+// SSLRequest's binary bytes.) A node that is down, or cut off by a partition, answers nothing.
 func probe(addr string) error {
-	c, err := net.DialTimeout("tcp", addr, time.Second)
-	if err != nil {
-		return err
+	answered := func(send []byte, wait time.Duration) (bool, error) {
+		c, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			return false, err
+		}
+		defer c.Close()
+		if _, err := c.Write(send); err != nil {
+			return false, err
+		}
+		c.SetReadDeadline(time.Now().Add(wait))
+		_, err = c.Read(make([]byte, 1))
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return false, nil // still waiting for more input
+		}
+		return err == nil, err
 	}
-	defer c.Close()
-	if _, err := c.Write([]byte{0, 0, 0, 8, 4, 210, 22, 47}); err != nil {
-		return err
-	}
-	buf := make([]byte, 1)
-	c.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
-	if _, err := c.Read(buf); err == nil {
+	if ok, err := answered([]byte{0, 0, 0, 8, 4, 210, 22, 47}, 150*time.Millisecond); ok || err != nil {
+		if err != nil {
+			return fmt.Errorf("no answer")
+		}
 		return nil
-	} else if !errors.Is(err, os.ErrDeadlineExceeded) {
-		return fmt.Errorf("no answer")
 	}
-	c.Write([]byte("\r\n"))
-	c.SetReadDeadline(time.Now().Add(time.Second))
-	if _, err := c.Read(buf); err != nil {
+	if ok, _ := answered([]byte("PING\r\n"), time.Second); !ok {
 		return fmt.Errorf("no answer")
 	}
 	return nil

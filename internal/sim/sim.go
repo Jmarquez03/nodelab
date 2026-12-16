@@ -72,14 +72,15 @@ type State struct {
 
 // Event is pushed to subscribers: a full state snapshot or one proxied message.
 type Event struct {
-	Type   string `json:"type"` // "state" or "msg"
-	State  *State `json:"state,omitempty"`
-	Edge   string `json:"edge,omitempty"`
-	Method string `json:"method,omitempty"`
-	Path   string `json:"path,omitempty"`
-	Status int    `json:"status"` // 0 = dropped by a fault
-	Ms     int64  `json:"ms"`
-	Bytes  int64  `json:"bytes,omitempty"` // TCP edges: bytes both ways when a connection closes
+	Type   string    `json:"type"` // "state" or "msg"
+	State  *State    `json:"state,omitempty"`
+	Edge   string    `json:"edge,omitempty"`
+	Method string    `json:"method,omitempty"`
+	Path   string    `json:"path,omitempty"`
+	Status int       `json:"status"` // 0 = dropped by a fault
+	Ms     int64     `json:"ms"`
+	Bytes  int64     `json:"bytes,omitempty"` // TCP edges: bytes both ways when a connection closes
+	At     time.Time `json:"at,omitzero"`     // when a message finished
 }
 
 type Lab struct {
@@ -94,11 +95,12 @@ type Lab struct {
 	edges   map[string]*Edge
 	inst    map[string]*instance
 	proxies map[string]io.Closer // *http.Server, or *tcpProxy for edges into databases
-	ports   map[string]int // edge ID -> proxy port
+	ports   map[string]int       // edge ID -> proxy port
 	logs    map[string]*logBuf
 
-	subMu sync.Mutex
-	subs  map[chan Event]struct{}
+	subMu   sync.Mutex
+	subs    map[chan Event]struct{}
+	history map[string][]Event // edge ID -> recent messages, guarded by subMu
 }
 
 type instance struct {
@@ -116,7 +118,7 @@ func New(workCmd []string, image, agentURL, defaultRuntime string) *Lab {
 	return &Lab{
 		WorkCmd: workCmd, Image: image, AgentURL: agentURL, DefaultRuntime: defaultRuntime,
 		nodes: map[string]*Node{}, edges: map[string]*Edge{}, inst: map[string]*instance{},
-		proxies: map[string]io.Closer{}, ports: map[string]int{}, logs: map[string]*logBuf{}, subs: map[chan Event]struct{}{},
+		proxies: map[string]io.Closer{}, ports: map[string]int{}, logs: map[string]*logBuf{}, subs: map[chan Event]struct{}{}, history: map[string][]Event{},
 	}
 }
 
@@ -145,6 +147,10 @@ func (l *Lab) Subscribe() (<-chan Event, func()) {
 func (l *Lab) emit(e Event) {
 	l.subMu.Lock()
 	defer l.subMu.Unlock()
+	if e.Type == "msg" {
+		e.At = time.Now()
+		l.record(e)
+	}
 	for ch := range l.subs {
 		select {
 		case ch <- e:
@@ -295,8 +301,16 @@ func (l *Lab) DeleteNode(id string, removeVolume bool) error {
 	l.changedLocked()
 	if removeVolume && n.Volume != "" {
 		exec.Command("docker", "rm", "-f", "nodelab-"+id).Run() // the volume can't go while a container still uses it
-		if out, err := exec.Command("docker", "volume", "rm", VolumeName(id)).CombinedOutput(); err != nil {
-			return fmt.Errorf("node deleted, but removing volume %s failed: %s", VolumeName(id), strings.TrimSpace(string(out)))
+		// A killed --rm container may still be mid-removal ("removal already in progress"), so retry briefly.
+		for try := 0; ; try++ {
+			out, err := exec.Command("docker", "volume", "rm", VolumeName(id)).CombinedOutput()
+			if err == nil {
+				break
+			}
+			if !strings.Contains(string(out), "in use") || try == 20 {
+				return fmt.Errorf("node deleted, but removing volume %s failed: %s", VolumeName(id), strings.TrimSpace(string(out)))
+			}
+			time.Sleep(250 * time.Millisecond)
 		}
 	}
 	return nil

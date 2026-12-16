@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/Jmarquez03/nodelab/internal/mcpserver"
 	"github.com/Jmarquez03/nodelab/internal/sim"
 	"github.com/Jmarquez03/nodelab/templates"
 	"github.com/Jmarquez03/nodelab/web"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func handler(l *sim.Lab) http.Handler {
@@ -153,6 +155,10 @@ func handler(l *sim.Lab) http.Handler {
 			}
 		}
 	})
+	// MCP over Streamable HTTP. Stateless JSON replies keep the stdio bridge (nodelab mcp) a plain pipe.
+	srv := mcpserver.New(l)
+	mux.Handle("/mcp", mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv },
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
 	dist, _ := fs.Sub(web.Dist, "dist")
 	mux.Handle("/", http.FileServerFS(dist))
 	return localOnly(mux)

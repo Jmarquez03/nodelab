@@ -3,7 +3,11 @@ package work
 import (
 	"bufio"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadPatterns(t *testing.T) {
@@ -62,17 +66,25 @@ func TestProbe(t *testing.T) {
 		return ln.Addr().String()
 	}
 	postgres := serve(func(c net.Conn) { c.Read(make([]byte, 8)); c.Write([]byte("N")) })
+	// Like real Redis: silent after binary bytes, +PONG for a clean PING.
 	redis := serve(func(c net.Conn) {
-		if _, err := bufio.NewReader(c).ReadString('\n'); err == nil {
-			c.Write([]byte("-ERR unknown command\r\n"))
+		if line, err := bufio.NewReader(c).ReadString('\n'); err == nil && line == "PING\r\n" {
+			c.Write([]byte("+PONG\r\n"))
+		} else {
+			time.Sleep(2 * time.Second)
 		}
 	})
+	web := httptest.NewServer(http.NotFoundHandler())
+	defer web.Close()
 	down := serve(func(c net.Conn) {})
 	if err := probe(postgres); err != nil {
 		t.Errorf("postgres-like: %v", err)
 	}
 	if err := probe(redis); err != nil {
 		t.Errorf("redis-like: %v", err)
+	}
+	if err := probe(strings.TrimPrefix(web.URL, "http://")); err != nil {
+		t.Errorf("HTTP server: %v", err)
 	}
 	if err := probe(down); err == nil {
 		t.Error("a server that closes at once passed")

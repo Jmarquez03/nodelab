@@ -1,14 +1,19 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
+	"time"
 
 	"github.com/Jmarquez03/nodelab/internal/sim"
 	"github.com/Jmarquez03/nodelab/internal/work"
@@ -31,7 +36,17 @@ func main() {
 		}
 		return
 	}
-	fmt.Fprintln(os.Stderr, "usage: nodelab server [file.nodelab.yaml] | nodelab work <role>")
+	if len(os.Args) >= 2 && os.Args[1] == "mcp" {
+		url := "http://" + addr + "/mcp"
+		if len(os.Args) >= 3 {
+			url = os.Args[2]
+		}
+		if err := bridge(url, os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	fmt.Fprintln(os.Stderr, "usage: nodelab server [file.nodelab.yaml] | nodelab mcp [url] | nodelab work <role>")
 	os.Exit(2)
 }
 
@@ -74,4 +89,75 @@ func seed(l *sim.Lab) {
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+// bridge connects an MCP client that speaks stdio (one JSON-RPC message per line) to the running
+// server's /mcp endpoint. The server is stateless and replies with JSON, so each line is one POST
+// and each non-empty reply is one line back.
+func bridge(url string, stdin io.Reader, stdout io.Writer) error {
+	in := bufio.NewScanner(stdin)
+	in.Buffer(make([]byte, 64<<10), 16<<20)
+	out := bufio.NewWriter(stdout)
+	hc := &http.Client{Timeout: 2 * time.Minute}
+	var version string // negotiated at initialize; sent on later requests as the HTTP transport requires
+	for in.Scan() {
+		line := bytes.TrimSpace(in.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var msg struct {
+			ID json.RawMessage `json:"id"`
+		}
+		json.Unmarshal(line, &msg)
+		req, _ := http.NewRequest("POST", url, bytes.NewReader(line))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if version != "" {
+			req.Header.Set("MCP-Protocol-Version", version)
+		}
+		body, err := post(hc, req)
+		if err != nil {
+			if msg.ID == nil {
+				continue // a notification gets no reply, even an error
+			}
+			e, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32000, "message": err.Error()}})
+			body = e
+		}
+		if len(body) == 0 {
+			continue
+		}
+		var res struct {
+			Result struct {
+				ProtocolVersion string `json:"protocolVersion"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(body, &res) == nil && res.Result.ProtocolVersion != "" {
+			version = res.Result.ProtocolVersion
+		}
+		var flat bytes.Buffer
+		if json.Compact(&flat, body) != nil {
+			flat.Reset()
+			flat.Write(body)
+		}
+		flat.WriteByte('\n')
+		out.Write(flat.Bytes())
+		out.Flush()
+	}
+	return in.Err()
+}
+
+func post(hc *http.Client, req *http.Request) ([]byte, error) {
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("nodelab isn't running at %s; start it with: nodelab server", req.URL)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("nodelab answered %s: %s", resp.Status, bytes.TrimSpace(body))
+	}
+	return bytes.TrimSpace(body), nil
 }
