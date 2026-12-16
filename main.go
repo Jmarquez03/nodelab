@@ -26,6 +26,9 @@ import (
 	"github.com/Jmarquez03/nodelab/templates"
 )
 
+// version is set at release: go build -ldflags "-X main.version=v0.1.0"
+var version = "dev"
+
 const (
 	addr      = "127.0.0.1:7070"
 	agentAddr = ":7071" // LAN: agents on other machines dial in (token + TLS)
@@ -39,6 +42,10 @@ func main() {
 	}
 	if len(os.Args) >= 2 && os.Args[1] == "server" {
 		serve(false)
+		return
+	}
+	if len(os.Args) == 2 && (os.Args[1] == "version" || os.Args[1] == "--version") {
+		fmt.Println("nodelab", version)
 		return
 	}
 	if len(os.Args) >= 2 && os.Args[1] == "agent" {
@@ -63,7 +70,7 @@ func main() {
 		}
 		return
 	}
-	fmt.Fprintln(os.Stderr, "usage: nodelab (no arguments: start and open the UI) | nodelab server [file.nodelab.yaml] | nodelab agent --join <host:7071> --token <t> | nodelab mcp [url] | nodelab work <role>")
+	fmt.Fprintln(os.Stderr, "usage: nodelab (no arguments: start and open the UI) | nodelab version | nodelab server [file.nodelab.yaml] | nodelab agent --join <host:7071> --token <t> | nodelab mcp [url] | nodelab work <role>")
 	os.Exit(2)
 }
 
@@ -106,7 +113,7 @@ func serve(open bool) {
 	serveAgents(ctx, l)
 	srv := &http.Server{Handler: handler(l, st)}
 	go func() { <-ctx.Done(); l.Stop(); srv.Close() }() // stop nodes so no processes or containers outlive the server
-	log.Printf("nodelab running at http://%s", addr)
+	log.Printf("nodelab %s running at http://%s", version, addr)
 	if open {
 		log.Print("close this window to stop nodelab and every node it started")
 		openBrowser()
@@ -145,7 +152,7 @@ func bridge(url string, stdin io.Reader, stdout io.Writer) error {
 	in.Buffer(make([]byte, 64<<10), 16<<20)
 	out := bufio.NewWriter(stdout)
 	hc := &http.Client{Timeout: 2 * time.Minute}
-	var version string // negotiated at initialize; sent on later requests as the HTTP transport requires
+	var proto string // negotiated at initialize; sent on later requests as the HTTP transport requires
 	for in.Scan() {
 		line := bytes.TrimSpace(in.Bytes())
 		if len(line) == 0 {
@@ -158,8 +165,8 @@ func bridge(url string, stdin io.Reader, stdout io.Writer) error {
 		req, _ := http.NewRequest("POST", url, bytes.NewReader(line))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
-		if version != "" {
-			req.Header.Set("MCP-Protocol-Version", version)
+		if proto != "" {
+			req.Header.Set("MCP-Protocol-Version", proto)
 		}
 		body, err := post(hc, req)
 		if err != nil {
@@ -178,7 +185,7 @@ func bridge(url string, stdin io.Reader, stdout io.Writer) error {
 			} `json:"result"`
 		}
 		if json.Unmarshal(body, &res) == nil && res.Result.ProtocolVersion != "" {
-			version = res.Result.ProtocolVersion
+			proto = res.Result.ProtocolVersion
 		}
 		var flat bytes.Buffer
 		if json.Compact(&flat, body) != nil {
