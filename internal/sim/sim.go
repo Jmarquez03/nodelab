@@ -55,13 +55,11 @@ var databases = map[string]struct {
 func VolumeName(id string) string { return "nodelab-" + id }
 
 type Edge struct {
-	ID          string `json:"id" yaml:"-"`
-	From        string `json:"from" yaml:"from"`
-	To          string `json:"to" yaml:"to"`
-	LatencyMs   int    `json:"latencyMs" yaml:"latencyMs,omitempty"`
-	DropPct     int    `json:"dropPct" yaml:"dropPct,omitempty"`
-	Partitioned bool   `json:"partitioned" yaml:"partitioned,omitempty"`
-	TCP         bool   `json:"tcp,omitempty" yaml:"-"` // into a database: raw TCP proxy instead of HTTP
+	ID     string `json:"id" yaml:"-"`
+	From   string `json:"from" yaml:"from"`
+	To     string `json:"to" yaml:"to"`
+	Faults `yaml:",inline"`
+	TCP    bool `json:"tcp,omitempty" yaml:"-"` // into a database: raw TCP proxy instead of HTTP
 }
 
 type State struct {
@@ -115,6 +113,7 @@ type instance struct {
 	gen    int    // matches Spec.Gen, so stale agent reports are ignored
 	port   int    // 0 until the node is up
 	killed bool
+	stop   bool // stopped on purpose (Shutdown), not crashed
 }
 
 const containerPort = "8080"
@@ -348,9 +347,9 @@ func (l *Lab) AddEdge(from, to string) error {
 	return nil
 }
 
-func (l *Lab) SetFaults(id string, latencyMs, dropPct int, partitioned bool) error {
-	if latencyMs < 0 || latencyMs > 60000 || dropPct < 0 || dropPct > 100 {
-		return fmt.Errorf("latency must be 0-60000 ms and drop 0-100%%")
+func (l *Lab) SetFaults(id string, f Faults) error {
+	if err := f.check(); err != nil {
+		return err
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -358,8 +357,8 @@ func (l *Lab) SetFaults(id string, latencyMs, dropPct int, partitioned bool) err
 	if e == nil {
 		return fmt.Errorf("no edge %q", id)
 	}
-	e.LatencyMs, e.DropPct, e.Partitioned = latencyMs, dropPct, partitioned
-	if p, ok := l.proxies[id].(*tcpProxy); ok && partitioned {
+	e.Faults = f
+	if p, ok := l.proxies[id].(*tcpProxy); ok && f.Partitioned {
 		p.cutAll()
 	}
 	l.changedLocked()
@@ -622,7 +621,9 @@ func (l *Lab) exitedLocked(id string, in *instance) bool {
 	delete(l.inst, id)
 	if n := l.nodes[id]; n != nil {
 		n.State, n.Port = "exited", 0
-		if in.killed {
+		if in.stop {
+			n.State = "stopped"
+		} else if in.killed {
 			n.State = "killed"
 		}
 		if lb := l.logs[id]; lb != nil {
@@ -670,9 +671,9 @@ func (l *Lab) startProxyLocked(e *Edge) error {
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		latency, drop, partitioned, addr := l.edgeNow(id, to)
-		time.Sleep(latency)
-		if partitioned || rand.IntN(100) < drop {
+		f, addr := l.edgeNow(id, to)
+		time.Sleep(f.delay())
+		if f.Partitioned || rand.IntN(100) < f.DropPct {
 			l.report(id, r, 0, start)
 			// shortcut: a real partition blackholes packets; resetting the connection fails fast and keeps the demo snappy
 			if c, _, err := http.NewResponseController(w).Hijack(); err == nil {
@@ -685,7 +686,7 @@ func (l *Lab) startProxyLocked(e *Edge) error {
 			http.Error(w, "node is down", http.StatusBadGateway)
 			return
 		}
-		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK, kbps: func() int { f, _ := l.edgeNow(id, to); return f.BandwidthKBps }}
 		target := &url.URL{Scheme: "http", Host: addr}
 		(&httputil.ReverseProxy{
 			Rewrite:      func(pr *httputil.ProxyRequest) { pr.SetURL(target); pr.Out.Host = pr.In.Host },
@@ -703,13 +704,13 @@ func (l *Lab) startProxyLocked(e *Edge) error {
 }
 
 // edgeNow reads an edge's current faults and where its target listens ("" if down).
-func (l *Lab) edgeNow(id, to string) (latency time.Duration, drop int, partitioned bool, target string) {
+func (l *Lab) edgeNow(id, to string) (f Faults, target string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if e := l.edges[id]; e != nil {
-		latency, drop, partitioned = time.Duration(e.LatencyMs)*time.Millisecond, e.DropPct, e.Partitioned
+		f = e.Faults
 	}
-	if in := l.inst[to]; in != nil && in.port != 0 {
+	if in := l.inst[to]; in != nil && in.port != 0 { // a paused node still gets traffic: its callers hang, as with a frozen machine
 		ip := "127.0.0.1"
 		if h := l.hosts[in.host]; in.host != "" && h != nil {
 			ip = h.Addr
@@ -723,12 +724,19 @@ func (l *Lab) report(edge string, r *http.Request, status int, start time.Time) 
 	l.emit(Event{Type: "msg", Edge: edge, Method: r.Method, Path: r.URL.Path, Status: status, Ms: time.Since(start).Milliseconds()})
 }
 
+// statusWriter records the status for the message log and caps the response at the edge's bandwidth.
+// shortcut: only responses are capped on HTTP edges; built-in workloads send small requests
 type statusWriter struct {
 	http.ResponseWriter
 	status int
+	kbps   func() int
 }
 
-func (w *statusWriter) WriteHeader(code int) { w.status = code; w.ResponseWriter.WriteHeader(code) }
+func (w *statusWriter) Write(p []byte) (int, error) {
+	return throttled{w.ResponseWriter, w.kbps}.Write(p)
+}
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter } // lets ReverseProxy flush
+func (w *statusWriter) WriteHeader(code int)        { w.status = code; w.ResponseWriter.WriteHeader(code) }
 
 // SetDefaultRuntime changes the runtime for nodes added without one: the wizard's Docker-or-processes choice.
 func (l *Lab) SetDefaultRuntime(rt string) error {
@@ -740,4 +748,54 @@ func (l *Lab) SetDefaultRuntime(rt string) error {
 	l.DefaultRuntime = rt
 	l.changedLocked()
 	return nil
+}
+
+// Pause freezes a running node or thaws it. Callers' requests hang until it resumes, as with a frozen machine.
+func (l *Lab) Pause(id string, on bool) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	in, err := l.localLocked(id)
+	if err != nil {
+		return err
+	}
+	if err := in.proc.Pause(on); err != nil {
+		return err
+	}
+	n := l.nodes[id]
+	n.State = map[bool]string{true: "paused", false: "running"}[on]
+	fmt.Fprintf(l.logs[id], "--- %s %s ---\n", n.State, time.Now().Format("15:04:05"))
+	l.changedLocked()
+	return nil
+}
+
+// Shutdown stops a node gracefully: SIGTERM (Ctrl+Break for a process), then a kill after 10 s.
+// It returns at once; the node shows "stopped" when it exits.
+func (l *Lab) Shutdown(id string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	in, err := l.localLocked(id)
+	if err != nil {
+		return err
+	}
+	if err := in.proc.Pause(false); err != nil {
+		return err
+	}
+	in.stop = true
+	l.nodes[id].State = "stopping"
+	l.changedLocked()
+	go in.proc.Stop(10 * time.Second)
+	return nil
+}
+
+// localLocked is a running node on this machine that is not already stopping.
+// shortcut: pause and graceful stop work only on this machine; agents would need them in Spec
+func (l *Lab) localLocked(id string) (*instance, error) {
+	in := l.inst[id]
+	switch {
+	case in == nil || in.stop:
+		return nil, fmt.Errorf("node %q is not running", id)
+	case in.proc == nil:
+		return nil, fmt.Errorf("node %q runs on %s; pause and graceful stop work only on this machine for now", id, in.host)
+	}
+	return in, nil
 }

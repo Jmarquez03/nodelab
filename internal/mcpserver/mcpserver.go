@@ -197,21 +197,33 @@ func New(l *sim.Lab) *mcp.Server {
 	tool(s, "kill_node", "Kill a running node, like a crash.", func(in nodeArg) (*mcp.CallToolResult, any, error) {
 		return done(l.Kill(in.Node), "killed "+in.Node)
 	})
+	tool(s, "stop_node", "Stop a node gracefully: SIGTERM (Ctrl+Break for a process), so it can finish requests in flight; killed after 10 s.", func(in nodeArg) (*mcp.CallToolResult, any, error) {
+		return done(l.Shutdown(in.Node), "stopping "+in.Node)
+	})
+	tool(s, "pause_node", "Freeze a node (or resume it): it keeps its port but answers nothing, so callers hang instead of failing fast.",
+		func(in struct {
+			nodeArg
+			Resume bool `json:"resume,omitempty" jsonschema:"true to thaw a paused node"`
+		}) (*mcp.CallToolResult, any, error) {
+			return done(l.Pause(in.Node, !in.Resume), map[bool]string{false: "paused ", true: "resumed "}[in.Resume]+in.Node)
+		})
 	tool(s, "restart_node", "Start a node again (or restart a running one).", func(in nodeArg) (*mcp.CallToolResult, any, error) {
 		return done(l.Restart(in.Node), "restarted "+in.Node)
 	})
 
-	tool(s, "inject_fault", "Set faults on an edge: added latency, a share of messages dropped (connections refused on database edges), or a full partition.",
+	tool(s, "inject_fault", "Set faults on an edge: added latency with optional jitter, a share of messages dropped (connections refused on database edges), a bandwidth cap, or a full partition. Unset values are cleared.",
 		func(in struct {
 			edgeArg
-			LatencyMs   int  `json:"latencyMs,omitempty" jsonschema:"0-60000"`
-			DropPct     int  `json:"dropPct,omitempty" jsonschema:"0-100"`
-			Partitioned bool `json:"partitioned,omitempty"`
+			LatencyMs     int  `json:"latencyMs,omitempty" jsonschema:"0-60000"`
+			JitterMs      int  `json:"jitterMs,omitempty" jsonschema:"each message's latency varies by up to this much, 0-60000"`
+			DropPct       int  `json:"dropPct,omitempty" jsonschema:"0-100"`
+			Partitioned   bool `json:"partitioned,omitempty"`
+			BandwidthKBps int  `json:"bandwidthKBps,omitempty" jsonschema:"cap in KB/s; 0 is unlimited"`
 		}) (*mcp.CallToolResult, any, error) {
-			return done(l.SetFaults(in.id(), in.LatencyMs, in.DropPct, in.Partitioned), "faults set on "+in.id())
+			return done(l.SetFaults(in.id(), sim.Faults{LatencyMs: in.LatencyMs, JitterMs: in.JitterMs, DropPct: in.DropPct, Partitioned: in.Partitioned, BandwidthKBps: in.BandwidthKBps}), "faults set on "+in.id())
 		})
 	tool(s, "clear_fault", "Remove all faults from an edge.", func(in edgeArg) (*mcp.CallToolResult, any, error) {
-		return done(l.SetFaults(in.id(), 0, 0, false), "faults cleared on "+in.id())
+		return done(l.SetFaults(in.id(), sim.Faults{}), "faults cleared on "+in.id())
 	})
 
 	tool(s, "start_load", "Configure a load node and (re)start it. It sends requests to the nodes it connects to.",

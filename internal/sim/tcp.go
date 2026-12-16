@@ -75,9 +75,9 @@ func (l *Lab) pipeTCP(p *tcpProxy, client net.Conn, id, to string) {
 	report := func(path string, status int, bytes int64) {
 		l.emit(Event{Type: "msg", Edge: id, Method: "TCP", Path: path, Status: status, Ms: time.Since(start).Milliseconds(), Bytes: bytes})
 	}
-	latency, drop, partitioned, addr := l.edgeNow(id, to)
-	time.Sleep(latency)
-	if partitioned || rand.IntN(100) < drop {
+	f, addr := l.edgeNow(id, to)
+	time.Sleep(f.delay())
+	if f.Partitioned || rand.IntN(100) < f.DropPct {
 		client.Close()
 		report("connect", 0, 0)
 		return
@@ -102,8 +102,9 @@ func (l *Lab) pipeTCP(p *tcpProxy, client net.Conn, id, to string) {
 
 	var bytes atomic.Int64
 	done := make(chan struct{})
-	go func() { // node -> client, as it comes
-		n, _ := io.Copy(client, server)
+	kbps := func() int { f, _ := l.edgeNow(id, to); return f.BandwidthKBps }
+	go func() { // node -> client, as it comes, within the edge's bandwidth
+		n, _ := io.Copy(throttled{client, kbps}, server)
 		bytes.Add(n)
 		client.Close()
 		server.Close()
@@ -113,9 +114,9 @@ func (l *Lab) pipeTCP(p *tcpProxy, client net.Conn, id, to string) {
 	for { // client -> node, each chunk delayed by the edge's current latency
 		n, err := client.Read(buf)
 		if n > 0 {
-			lat, _, _, _ := l.edgeNow(id, to)
-			time.Sleep(lat)
-			if _, werr := server.Write(buf[:n]); werr != nil {
+			f, _ := l.edgeNow(id, to)
+			time.Sleep(f.delay())
+			if _, werr := (throttled{server, kbps}).Write(buf[:n]); werr != nil {
 				break
 			}
 			bytes.Add(int64(n))
@@ -128,7 +129,7 @@ func (l *Lab) pipeTCP(p *tcpProxy, client net.Conn, id, to string) {
 	server.Close()
 	<-done
 	status := http.StatusOK
-	if _, _, cut, _ := l.edgeNow(id, to); cut {
+	if f, _ := l.edgeNow(id, to); f.Partitioned {
 		status = 0 // closed by a partition
 	}
 	report("close", status, bytes.Load())

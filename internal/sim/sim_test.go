@@ -88,7 +88,7 @@ func testKillAndPartition(t *testing.T, runtime string) {
 		return ok >= 30 && web1Failed
 	})
 
-	must(t, l.SetFaults("client__lb", 0, 0, true))
+	must(t, l.SetFaults("client__lb", Faults{Partitioned: true}))
 	dropped := 0
 	waitFor(t, ch, "partition drops client traffic", func(e Event) bool {
 		if e.Edge == "client__lb" {
@@ -217,14 +217,14 @@ func TestDockerDatabases(t *testing.T) {
 		t.Fatalf("SET: %q %v", reply, err)
 	}
 
-	must(t, l.SetFaults("app__test-redis", 300, 0, false))
+	must(t, l.SetFaults("app__test-redis", Faults{LatencyMs: 300}))
 	start := time.Now()
 	if _, err := redis(c, r, "PING"); err != nil || time.Since(start) < 300*time.Millisecond {
 		t.Fatalf("PING with 300ms latency took %v (err %v)", time.Since(start), err)
 	}
-	must(t, l.SetFaults("app__test-redis", 0, 0, false))
+	must(t, l.SetFaults("app__test-redis", Faults{}))
 
-	must(t, l.SetFaults("app__test-redis", 0, 0, true))
+	must(t, l.SetFaults("app__test-redis", Faults{Partitioned: true}))
 	c.SetReadDeadline(time.Now().Add(3 * time.Second))
 	if _, err := r.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("open connection survived a partition (err %v)", err)
@@ -236,7 +236,7 @@ func TestDockerDatabases(t *testing.T) {
 		}
 		c2.Close()
 	}
-	must(t, l.SetFaults("app__test-redis", 0, 0, false))
+	must(t, l.SetFaults("app__test-redis", Faults{}))
 
 	must(t, l.Kill("test-redis"))
 	must(t, l.Restart("test-redis"))
@@ -290,9 +290,9 @@ func TestDockerDatabases(t *testing.T) {
 		}
 	}
 	waitStatus(200, "with Redis and Postgres up")
-	must(t, l.SetFaults("app__test-redis", 0, 0, true))
+	must(t, l.SetFaults("app__test-redis", Faults{Partitioned: true}))
 	waitStatus(503, "with Redis cut off")
-	must(t, l.SetFaults("app__test-redis", 0, 0, false))
+	must(t, l.SetFaults("app__test-redis", Faults{}))
 	waitStatus(200, "after the partition healed")
 
 	waitFor(t, ch, "a TCP close event with bytes", func(e Event) bool {
@@ -398,7 +398,7 @@ func TestTopologyRoundTrip(t *testing.T) {
 	must(t, l.AddNode(Node{ID: "db", Role: "redis"}))
 	must(t, l.AddEdge("a", "b"))
 	must(t, l.AddEdge("a", "db"))
-	must(t, l.SetFaults("a__b", 250, 5, true))
+	must(t, l.SetFaults("a__b", Faults{LatencyMs: 250, DropPct: 5, Partitioned: true}))
 
 	text := l.Export().YAML()
 	tp, err := ParseTopology(text)
@@ -442,7 +442,7 @@ func TestScaleGroup(t *testing.T) {
 		must(t, l.AddEdge("lb", id))
 	}
 	must(t, l.AddEdge("web1", "db"))
-	must(t, l.SetFaults("lb__web1", 300, 0, false))
+	must(t, l.SetFaults("lb__web1", Faults{LatencyMs: 300}))
 
 	must(t, l.ScaleGroup("web", 6))
 	g := l.Group("web")
