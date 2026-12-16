@@ -107,6 +107,7 @@ func New(l *sim.Lab) *mcp.Server {
 			Image    string            `json:"image,omitempty" jsonschema:"your own Docker image"`
 			Command  []string          `json:"command,omitempty" jsonschema:"process command, or arguments for the image"`
 			Runtime  string            `json:"runtime,omitempty" jsonschema:"docker or process; default is the lab's"`
+			Host     string            `json:"host,omitempty" jsonschema:"machine to run on, from list_hosts; default is the server's"`
 			Env      map[string]string `json:"env,omitempty"`
 			Volume   string            `json:"volume,omitempty" jsonschema:"Docker only: path of a data volume kept across restarts"`
 			CPUs     float64           `json:"cpus,omitempty" jsonschema:"Docker only: CPU limit"`
@@ -118,7 +119,7 @@ func New(l *sim.Lab) *mcp.Server {
 				i := len(l.State().Nodes)
 				in.X, in.Y = float64(120+(i%5)*140), float64(120+(i/5)*130)
 			}
-			n := sim.Node{ID: in.ID, Role: in.Role, Image: in.Image, Command: in.Command, Runtime: in.Runtime, Env: in.Env,
+			n := sim.Node{ID: in.ID, Role: in.Role, Image: in.Image, Command: in.Command, Runtime: in.Runtime, Host: in.Host, Env: in.Env,
 				Volume: in.Volume, CPUs: in.CPUs, MemoryMB: in.MemoryMB, X: in.X, Y: in.Y}
 			return done(l.AddNode(n), "created "+in.ID)
 		})

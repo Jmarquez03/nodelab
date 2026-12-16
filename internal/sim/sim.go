@@ -28,6 +28,7 @@ type Node struct {
 	Command  []string          `json:"command,omitempty" yaml:"command,omitempty"` // bring-your-own: process command or container args
 	Image    string            `json:"image,omitempty" yaml:"image,omitempty"`     // bring-your-own Docker image
 	Runtime  string            `json:"runtime" yaml:"runtime,omitempty"`           // "docker" or "process"; empty in YAML means the lab's default
+	Host     string            `json:"host,omitempty" yaml:"host,omitempty"`       // machine to run on (a joined agent); empty is this one
 	Env      map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
 	Volume   string            `json:"volume,omitempty" yaml:"volume,omitempty"`     // docker runtime: mount path of a named volume that survives kill and restart
 	CPUs     float64           `json:"cpus,omitempty" yaml:"cpus,omitempty"`         // docker runtime: CPU limit, e.g. 0.5
@@ -89,6 +90,7 @@ type Lab struct {
 	Image          string   // Docker image for built-in roles
 	AgentURL       string   // base URL nodes poll for live peers
 	DefaultRuntime string
+	LAN            string // address for traffic between machines: remote nodes and the proxies they call listen here
 
 	mu      sync.Mutex
 	running bool
@@ -99,6 +101,7 @@ type Lab struct {
 	ports   map[string]int       // edge ID -> proxy port
 	logs    map[string]*logBuf
 	hosts   map[string]*Host
+	gen     int // last Spec.Gen handed out
 
 	subMu   sync.Mutex
 	subs    map[chan Event]struct{}
@@ -106,9 +109,10 @@ type Lab struct {
 }
 
 type instance struct {
-	port   int
-	cmd    *exec.Cmd // process runtime
-	name   string    // docker runtime: container name
+	proc   *Proc  // nil when the node runs on another machine
+	host   string // agent running it; empty for this machine
+	gen    int    // matches Spec.Gen, so stale agent reports are ignored
+	port   int    // 0 until the node is up
 	killed bool
 }
 
@@ -118,7 +122,7 @@ var validID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
 
 func New(workCmd []string, image, agentURL, defaultRuntime string) *Lab {
 	return &Lab{
-		WorkCmd: workCmd, Image: image, AgentURL: agentURL, DefaultRuntime: defaultRuntime,
+		WorkCmd: workCmd, Image: image, AgentURL: agentURL, DefaultRuntime: defaultRuntime, LAN: "0.0.0.0",
 		nodes: map[string]*Node{}, edges: map[string]*Edge{}, inst: map[string]*instance{},
 		proxies: map[string]io.Closer{}, ports: map[string]int{}, logs: map[string]*logBuf{}, hosts: map[string]*Host{}, subs: map[chan Event]struct{}{}, history: map[string][]Event{},
 	}
@@ -301,6 +305,9 @@ func (l *Lab) DeleteNode(id string, removeVolume bool) error {
 	delete(l.nodes, id)
 	delete(l.logs, id)
 	l.changedLocked()
+	if r := l.remoteLocked(n); removeVolume && n.Volume != "" && r != "" {
+		return fmt.Errorf("node deleted; its volume is on %s, remove it there with: docker volume rm %s", r, VolumeName(id))
+	}
 	if removeVolume && n.Volume != "" {
 		exec.Command("docker", "rm", "-f", "nodelab-"+id).Run() // the volume can't go while a container still uses it
 		// A killed --rm container may still be mid-removal ("removal already in progress"), so retry briefly.
@@ -470,7 +477,9 @@ func (l *Lab) Peers(id string) map[string]string {
 
 func (l *Lab) peersLocked(n *Node) map[string]string {
 	host := "127.0.0.1"
-	if n.Runtime == "docker" {
+	if r := l.remoteLocked(n); r != "" && l.hosts[r] != nil {
+		host = l.hosts[r].via // proxies stay on this machine; the agent reaches it at the address it dialed
+	} else if n.Runtime == "docker" {
 		host = "host.docker.internal"
 	}
 	m := map[string]string{}
@@ -522,111 +531,87 @@ func (l *Lab) startOrderLocked() []string {
 }
 
 func (l *Lab) startNodeLocked(n *Node) error {
-	var peers []string
-	for id, addr := range l.peersLocked(n) {
-		peers = append(peers, id+"="+addr)
-	}
-	slices.Sort(peers)
-	agent := l.AgentURL
-	if n.Runtime == "docker" {
-		agent = strings.Replace(agent, "127.0.0.1", "host.docker.internal", 1)
-	}
-	env := map[string]string{"NODELAB_NODE_ID": n.ID, "NODELAB_PEERS": strings.Join(peers, ","), "NODELAB_AGENT": agent}
-	for k, v := range n.Env {
-		env[k] = v
-	}
-
 	lb := l.logs[n.ID]
 	if lb == nil {
 		lb = &logBuf{}
 		l.logs[n.ID] = lb
 	}
-	fmt.Fprintf(lb, "--- started %s ---\n", time.Now().Format("15:04:05"))
-
-	in := &instance{}
-	if n.Runtime == "process" {
-		port, err := freePort()
-		if err != nil {
-			return err
+	l.gen++
+	in := &instance{host: l.remoteLocked(n), gen: l.gen}
+	if in.host != "" {
+		if h := l.hosts[in.host]; h == nil || h.Lost {
+			return fmt.Errorf("%s runs on %s, which isn't connected; start nodelab agent there", n.ID, in.host)
 		}
-		in.port = port
-		env["NODELAB_PORT"] = strconv.Itoa(port)
-		env["NODELAB_LISTEN"] = "127.0.0.1:" + strconv.Itoa(port)
-		args := n.Command
-		if len(args) == 0 {
-			args = append(slices.Clone(l.WorkCmd), n.Role)
-		}
-		in.cmd = exec.Command(args[0], args[1:]...)
-		in.cmd.Env = os.Environ()
-		for k, v := range env {
-			in.cmd.Env = append(in.cmd.Env, k+"="+v)
-		}
-		in.cmd.Stdout, in.cmd.Stderr = lb, lb
-		if err := in.cmd.Start(); err != nil {
-			return err
-		}
-		go func() { in.cmd.Wait(); l.exited(n.ID, in) }()
-	} else {
-		in.name = "nodelab-" + n.ID
-		image, cmdArgs, cport := n.Image, n.Command, containerPort
-		if image == "" {
-			image, cmdArgs = l.Image, []string{"work", n.Role}
-		}
-		if db, ok := databases[n.Role]; ok {
-			image, cmdArgs, cport = db.image, db.args, db.port
-			for k, v := range db.env {
-				if _, set := n.Env[k]; !set {
-					env[k] = v
-				}
-			}
-		}
-		env["NODELAB_PORT"] = cport
-		env["NODELAB_LISTEN"] = "0.0.0.0:" + cport
-		exec.Command("docker", "rm", "-f", in.name).Run() // clear a leftover from a crash or a restart
-		args := []string{"run", "-d", "--rm", "--name", in.name, "-p", "127.0.0.1::" + cport}
-		if n.Volume != "" {
-			args = append(args, "-v", VolumeName(n.ID)+":"+n.Volume) // Docker creates the volume on first use
-		}
-		if n.CPUs > 0 {
-			args = append(args, "--cpus", strconv.FormatFloat(n.CPUs, 'f', -1, 64))
-		}
-		if n.MemoryMB > 0 {
-			args = append(args, "--memory", strconv.Itoa(n.MemoryMB)+"m")
-		}
-		for k, v := range env {
-			args = append(args, "-e", k+"="+v)
-		}
-		args = append(append(args, image), cmdArgs...)
-		// shortcut: docker calls run under the lab lock, so the API waits ~1s per container start; move off-lock if it gets sluggish
-		if out, err := exec.Command("docker", args...).CombinedOutput(); err != nil {
-			return fmt.Errorf("docker run: %s", strings.TrimSpace(string(out)))
-		}
-		out, err := exec.Command("docker", "port", in.name, cport).Output()
-		if err != nil {
-			return fmt.Errorf("docker port: %w", err)
-		}
-		line := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0]) // e.g. 127.0.0.1:54321
-		if in.port, err = strconv.Atoi(line[strings.LastIndex(line, ":")+1:]); err != nil {
-			return fmt.Errorf("docker port output %q: %w", line, err)
-		}
-		// shortcut: a container that exits within milliseconds is removed (--rm) before this attaches, so its output is lost
-		follow := exec.Command("docker", "logs", "-f", in.name)
-		follow.Stdout, follow.Stderr = lb, lb
-		if follow.Start() == nil {
-			go follow.Wait() // ends when the container goes away
-		}
-		go func() { exec.Command("docker", "wait", in.name).Run(); l.exited(n.ID, in) }()
+		fmt.Fprintf(lb, "--- starting on %s %s ---\n", in.host, time.Now().Format("15:04:05"))
+		l.inst[n.ID] = in // the agent picks it up from its next heartbeat reply
+		n.State, n.Port = "starting", 0
+		return nil
 	}
+	fmt.Fprintf(lb, "--- started %s ---\n", time.Now().Format("15:04:05"))
+	// shortcut: docker calls run under the lab lock, so the API waits ~1s per container start; move off-lock if it gets sluggish
+	p, err := Launch(l.specLocked(n, in.gen), l.WorkCmd, lb, func() { l.exited(n.ID, in) })
+	if err != nil {
+		return err
+	}
+	in.proc, in.port = p, p.Port
 	l.inst[n.ID] = in
-	n.State, n.Port = "running", in.port
+	n.State, n.Port = "running", p.Port
 	return nil
+}
+
+// remoteLocked is the agent a node runs on, or "" for this machine.
+func (l *Lab) remoteLocked(n *Node) string {
+	if h := l.hosts[n.Host]; n.Host == "" || (h != nil && h.Local) {
+		return ""
+	}
+	return n.Host
+}
+
+// specLocked describes how to start n wherever it's placed.
+func (l *Lab) specLocked(n *Node, gen int) Spec {
+	peers := l.peersLocked(n)
+	var list []string
+	for id, addr := range peers {
+		list = append(list, id+"="+addr)
+	}
+	slices.Sort(list)
+	s := Spec{ID: n.ID, Gen: gen, Runtime: n.Runtime, Role: n.Role, Command: n.Command, Image: n.Image, Port: containerPort,
+		CPUs: n.CPUs, MemoryMB: n.MemoryMB, Peers: peers,
+		Env: map[string]string{"NODELAB_NODE_ID": n.ID, "NODELAB_PEERS": strings.Join(list, ","), "NODELAB_AGENT": l.AgentURL}}
+	if n.Runtime == "docker" && s.Image == "" {
+		s.Image, s.Command = l.Image, []string{"work", n.Role}
+	}
+	db, isDB := databases[n.Role]
+	if isDB {
+		s.Image, s.Command, s.Port = db.image, db.args, db.port
+		for k, v := range db.env {
+			s.Env[k] = v
+		}
+	}
+	for k, v := range n.Env {
+		s.Env[k] = v
+	}
+	if n.Volume != "" {
+		s.Volume = VolumeName(n.ID) + ":" + n.Volume
+	}
+	if l.remoteLocked(n) != "" {
+		s.Bind = l.LAN
+	}
+	return s
 }
 
 func (l *Lab) exited(id string, in *instance) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.exitedLocked(id, in) {
+		l.changedLocked()
+	}
+}
+
+// exitedLocked records that in stopped, unless a restart or Stop already replaced it.
+func (l *Lab) exitedLocked(id string, in *instance) bool {
 	if l.inst[id] != in {
-		return // replaced by a restart, or the lab was stopped
+		return false
 	}
 	delete(l.inst, id)
 	if n := l.nodes[id]; n != nil {
@@ -638,14 +623,13 @@ func (l *Lab) exited(id string, in *instance) {
 			fmt.Fprintf(lb, "--- %s %s ---\n", n.State, time.Now().Format("15:04:05"))
 		}
 	}
-	l.changedLocked()
+	return true
 }
 
+// kill stops a node on this machine. A remote node stops once it leaves its agent's heartbeat reply.
 func kill(in *instance) {
-	if in.cmd != nil {
-		in.cmd.Process.Kill()
-	} else {
-		exec.Command("docker", "kill", in.name).Run()
+	if in.proc != nil {
+		in.proc.Kill()
 	}
 }
 
@@ -661,7 +645,12 @@ func freePort() (int, error) {
 // startProxyLocked listens for e.From's calls to e.To, applies e's faults, and reports each message.
 // shortcut: HTTP only, which every built-in workload speaks; raw TCP edges come with bring-your-own protocols.
 func (l *Lab) startProxyLocked(e *Edge) error {
-	ln, err := net.Listen("tcp", "127.0.0.1:0") // shortcut: loopback only; M4 binds the LAN for cross-host edges
+	bind := "127.0.0.1:0"
+	if from := l.nodes[e.From]; from != nil && l.remoteLocked(from) != "" {
+		// shortcut: decided when the proxy starts, so moving a node to another host needs a Stop/Start; anyone on the LAN can call through it
+		bind = net.JoinHostPort(l.LAN, "0")
+	}
+	ln, err := net.Listen("tcp", bind)
 	if err != nil {
 		return err
 	}
@@ -675,7 +664,7 @@ func (l *Lab) startProxyLocked(e *Edge) error {
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		latency, drop, partitioned, port := l.edgeNow(id, to)
+		latency, drop, partitioned, addr := l.edgeNow(id, to)
 		time.Sleep(latency)
 		if partitioned || rand.IntN(100) < drop {
 			l.report(id, r, 0, start)
@@ -685,13 +674,13 @@ func (l *Lab) startProxyLocked(e *Edge) error {
 			}
 			return
 		}
-		if port == 0 {
+		if addr == "" {
 			l.report(id, r, http.StatusBadGateway, start)
 			http.Error(w, "node is down", http.StatusBadGateway)
 			return
 		}
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		target := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
+		target := &url.URL{Scheme: "http", Host: addr}
 		(&httputil.ReverseProxy{
 			Rewrite:      func(pr *httputil.ProxyRequest) { pr.SetURL(target); pr.Out.Host = pr.In.Host },
 			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { w.WriteHeader(http.StatusBadGateway) },
@@ -707,15 +696,19 @@ func (l *Lab) startProxyLocked(e *Edge) error {
 	return nil
 }
 
-// edgeNow reads an edge's current faults and the port its target listens on (0 if down).
-func (l *Lab) edgeNow(id, to string) (latency time.Duration, drop int, partitioned bool, port int) {
+// edgeNow reads an edge's current faults and where its target listens ("" if down).
+func (l *Lab) edgeNow(id, to string) (latency time.Duration, drop int, partitioned bool, target string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if e := l.edges[id]; e != nil {
 		latency, drop, partitioned = time.Duration(e.LatencyMs)*time.Millisecond, e.DropPct, e.Partitioned
 	}
-	if in := l.inst[to]; in != nil {
-		port = in.port
+	if in := l.inst[to]; in != nil && in.port != 0 {
+		ip := "127.0.0.1"
+		if h := l.hosts[in.host]; in.host != "" && h != nil {
+			ip = h.Addr
+		}
+		target = net.JoinHostPort(ip, strconv.Itoa(in.port))
 	}
 	return
 }

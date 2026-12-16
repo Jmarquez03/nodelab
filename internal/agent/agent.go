@@ -101,15 +101,22 @@ func Serve(ctx context.Context, ln net.Listener, l *sim.Lab, cert tls.Certificat
 			http.Error(w, "bad join token", http.StatusUnauthorized)
 			return
 		}
-		var h sim.Host
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&h); err != nil || h.Name == "" {
+		var rep report
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&rep); err != nil || rep.Host.Name == "" {
 			http.Error(w, "bad heartbeat", http.StatusBadRequest)
 			return
 		}
-		h.Addr, _, _ = net.SplitHostPort(r.RemoteAddr)
-		if err := l.Heartbeat(h); err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
+		rep.Host.Addr, _, _ = net.SplitHostPort(r.RemoteAddr)
+		via := ""
+		if a, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+			via, _, _ = net.SplitHostPort(a.String())
 		}
+		specs, err := l.Heartbeat(rep.Host, via, rep.Nodes)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		json.NewEncoder(w).Encode(specs)
 	})
 	srv := &http.Server{Handler: mux, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
@@ -131,8 +138,15 @@ func Serve(ctx context.Context, ln net.Listener, l *sim.Lab, cert tls.Certificat
 	return nil
 }
 
-// Run joins the server at addr and sends heartbeats describing h until ctx ends.
-func Run(ctx context.Context, addr, token string, h sim.Host) error {
+// report is one heartbeat: who the agent is and how its nodes are doing.
+type report struct {
+	Host  sim.Host         `json:"host"`
+	Nodes []sim.NodeStatus `json:"nodes,omitempty"`
+}
+
+// Run joins the server at addr, sends heartbeats describing h, and runs the nodes the server places here,
+// until ctx ends. workCmd starts built-in roles on this machine; the role is appended.
+func Run(ctx context.Context, addr, token string, h sim.Host, workCmd []string) error {
 	secret, pin, ok := strings.Cut(token, ".")
 	if !ok || secret == "" || len(pin) != 64 {
 		return errors.New("bad join token; copy it from the server's log")
@@ -149,10 +163,15 @@ func Run(ctx context.Context, addr, token string, h sim.Host) error {
 			return errors.New("server certificate doesn't match the join token")
 		},
 	}}}
-	body, _ := json.Marshal(h)
+	nodes, err := newRunner(workCmd)
+	if err != nil {
+		return err
+	}
+	defer nodes.stopAll() // no orphaned processes or containers when the agent quits
 	joined, lastErr := false, ""
 	for {
-		err := beat(ctx, client, "https://"+addr+"/agent/heartbeat", secret, body)
+		statuses, done := nodes.report()
+		specs, err := beat(ctx, client, "https://"+addr+"/agent/heartbeat", secret, report{Host: h, Nodes: statuses})
 		switch {
 		case ctx.Err() != nil:
 			return nil
@@ -163,6 +182,10 @@ func Run(ctx context.Context, addr, token string, h sim.Host) error {
 			log.Printf("heartbeat failed: %v", err) // logged once per distinct error, not every second
 			joined, lastErr = false, err.Error()
 		}
+		if err == nil {
+			nodes.ack(done)
+			nodes.reconcile(specs)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
@@ -171,20 +194,22 @@ func Run(ctx context.Context, addr, token string, h sim.Host) error {
 	}
 }
 
-func beat(ctx context.Context, c *http.Client, url, secret string, body []byte) error {
+func beat(ctx context.Context, c *http.Client, url, secret string, rep report) ([]sim.Spec, error) {
+	body, _ := json.Marshal(rep)
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+secret)
 	resp, err := c.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("server said %s: %s", resp.Status, bytes.TrimSpace(msg))
+		return nil, fmt.Errorf("server said %s: %s", resp.Status, bytes.TrimSpace(msg))
 	}
-	return nil
+	var specs []sim.Spec
+	return specs, json.NewDecoder(resp.Body).Decode(&specs)
 }

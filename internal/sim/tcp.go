@@ -5,7 +5,6 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -76,7 +75,7 @@ func (l *Lab) pipeTCP(p *tcpProxy, client net.Conn, id, to string) {
 	report := func(path string, status int, bytes int64) {
 		l.emit(Event{Type: "msg", Edge: id, Method: "TCP", Path: path, Status: status, Ms: time.Since(start).Milliseconds(), Bytes: bytes})
 	}
-	latency, drop, partitioned, port := l.edgeNow(id, to)
+	latency, drop, partitioned, addr := l.edgeNow(id, to)
 	time.Sleep(latency)
 	if partitioned || rand.IntN(100) < drop {
 		client.Close()
@@ -85,8 +84,8 @@ func (l *Lab) pipeTCP(p *tcpProxy, client net.Conn, id, to string) {
 	}
 	var server net.Conn
 	err := io.ErrClosedPipe
-	if port != 0 {
-		server, err = net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 2*time.Second)
+	if addr != "" {
+		server, err = net.DialTimeout("tcp", addr, 2*time.Second)
 	}
 	if err != nil {
 		client.Close()
