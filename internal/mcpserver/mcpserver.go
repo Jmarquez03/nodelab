@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/Jmarquez03/nodelab/internal/sim"
@@ -286,9 +285,8 @@ func New(l *sim.Lab) *mcp.Server {
 			return asJSON(msgs)
 		})
 
-	tool(s, "list_hosts", "Machines that can run nodes. Only this one until multi-host support.", func(none) (*mcp.CallToolResult, any, error) {
-		name, _ := os.Hostname()
-		return asJSON([]map[string]any{{"name": name, "docker": l.DefaultRuntime == "docker", "nodes": len(l.State().Nodes)}})
+	tool(s, "list_hosts", "Machines that can run nodes: this one (local) and joined agents, with CPUs, memory, Docker, and lost=true if an agent stopped sending heartbeats.", func(none) (*mcp.CallToolResult, any, error) {
+		return asJSON(l.Hosts())
 	})
 	tool(s, "exec_in_node", "Run one shell command inside a Docker node and return its output (15 s limit, not interactive).",
 		func(in struct {

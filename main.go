@@ -6,28 +6,40 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"time"
 
+	"github.com/Jmarquez03/nodelab/internal/agent"
 	"github.com/Jmarquez03/nodelab/internal/sim"
 	"github.com/Jmarquez03/nodelab/internal/work"
 	"github.com/Jmarquez03/nodelab/templates"
 )
 
 const (
-	addr  = "127.0.0.1:7070"
-	image = "ghcr.io/jmarquez03/nodelab:latest"
+	addr      = "127.0.0.1:7070"
+	agentAddr = ":7071" // LAN: agents on other machines dial in (token + TLS)
+	image     = "ghcr.io/jmarquez03/nodelab:latest"
 )
 
 func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "server" {
 		serve()
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "agent" {
+		if err := joinAgent(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
 	if len(os.Args) >= 3 && os.Args[1] == "work" {
@@ -46,7 +58,7 @@ func main() {
 		}
 		return
 	}
-	fmt.Fprintln(os.Stderr, "usage: nodelab server [file.nodelab.yaml] | nodelab mcp [url] | nodelab work <role>")
+	fmt.Fprintln(os.Stderr, "usage: nodelab server [file.nodelab.yaml] | nodelab agent --join <host:7071> --token <t> | nodelab mcp [url] | nodelab work <role>")
 	os.Exit(2)
 }
 
@@ -55,17 +67,19 @@ func serve() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	runtime := "process"
-	if exec.Command("docker", "image", "inspect", image).Run() == nil {
-		runtime = "docker"
+	rt, docker := "process", hasImage()
+	if docker {
+		rt = "docker"
 	} else {
 		log.Printf("Docker or the %s image not found; nodes default to processes (build it with: docker build -t %s .)", image, image)
 	}
-	l := sim.New([]string{self, "work"}, image, "http://"+addr, runtime)
+	l := sim.New([]string{self, "work"}, image, "http://"+addr, rt)
+	l.SetLocalHost(thisHost("", docker))
 	seed(l)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	serveAgents(ctx, l)
 	srv := &http.Server{Addr: addr, Handler: handler(l)}
 	go func() { <-ctx.Done(); l.Stop(); srv.Close() }() // stop nodes so no processes or containers outlive the server
 	log.Printf("nodelab running at http://%s", addr)
@@ -160,4 +174,65 @@ func post(hc *http.Client, req *http.Request) ([]byte, error) {
 		return nil, fmt.Errorf("nodelab answered %s: %s", resp.Status, bytes.TrimSpace(body))
 	}
 	return bytes.TrimSpace(body), nil
+}
+
+// joinAgent runs "nodelab agent --join <addr> --token <t>" until Ctrl-C.
+func joinAgent(args []string) error {
+	fs := flag.NewFlagSet("agent", flag.ExitOnError)
+	join := fs.String("join", "", "server's agent address, host:7071 (printed by nodelab server)")
+	token := fs.String("token", "", "join token (printed by nodelab server)")
+	name := fs.String("name", "", "host name shown in the lab (default: this machine's name)")
+	fs.Parse(args)
+	if *join == "" || *token == "" {
+		return errors.New("usage: nodelab agent --join <host:7071> --token <token>")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return agent.Run(ctx, *join, *token, thisHost(*name, hasImage()))
+}
+
+// serveAgents opens the LAN agent port and prints how other machines join.
+func serveAgents(ctx context.Context, l *sim.Lab) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		log.Printf("agents disabled: %v", err)
+		return
+	}
+	cert, token, err := agent.Credentials(filepath.Join(dir, "nodelab"))
+	if err != nil {
+		log.Printf("agents disabled: %v", err)
+		return
+	}
+	ln, err := net.Listen("tcp", agentAddr)
+	if err != nil {
+		log.Printf("agents disabled: %v", err)
+		return
+	}
+	_, port, _ := net.SplitHostPort(agentAddr)
+	log.Printf("other machines join with: nodelab agent --join %s --token %s", net.JoinHostPort(lanIP(), port), token)
+	go func() {
+		if err := agent.Serve(ctx, ln, l, cert, token); err != nil {
+			log.Printf("agent port: %v", err)
+		}
+	}()
+}
+
+func hasImage() bool { return exec.Command("docker", "image", "inspect", image).Run() == nil }
+
+func thisHost(name string, docker bool) sim.Host {
+	if name == "" {
+		name, _ = os.Hostname()
+	}
+	return sim.Host{Name: name, CPUs: runtime.NumCPU(), MemMB: agent.MemMB(), Docker: docker}
+}
+
+// lanIP is the address other machines reach this one at. Dialing UDP sends nothing; it only picks a route.
+func lanIP() string {
+	c, err := net.Dial("udp", "192.0.2.1:9")
+	if err != nil {
+		name, _ := os.Hostname()
+		return name
+	}
+	defer c.Close()
+	return c.LocalAddr().(*net.UDPAddr).IP.String()
 }
