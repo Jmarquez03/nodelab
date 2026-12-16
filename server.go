@@ -30,6 +30,36 @@ func handler(l *sim.Lab) http.Handler {
 			reply(w, l.MoveNode(r.PathValue("id"), p.X, p.Y))
 		}
 	})
+	// replaces command, image, env, cpus and memoryMb; a running node restarts with them
+	mux.HandleFunc("PUT /api/nodes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var n sim.Node
+		if readJSON(w, r, &n) {
+			reply(w, l.UpdateNode(r.PathValue("id"), n))
+		}
+	})
+	mux.HandleFunc("GET /api/nodes/{id}/stats", func(w http.ResponseWriter, r *http.Request) {
+		s, err := l.Stats(r.PathValue("id"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, s)
+	})
+	mux.HandleFunc("POST /api/nodes/{id}/exec", func(w http.ResponseWriter, r *http.Request) {
+		var p struct{ Command string }
+		if !readJSON(w, r, &p) {
+			return
+		}
+		out, err := l.Exec(r.PathValue("id"), p.Command)
+		res := struct {
+			Output string `json:"output"`
+			Error  string `json:"error,omitempty"`
+		}{Output: out}
+		if err != nil {
+			res.Error = err.Error()
+		}
+		writeJSON(w, res)
+	})
 	mux.HandleFunc("POST /api/nodes/{id}/kill", func(w http.ResponseWriter, r *http.Request) { reply(w, l.Kill(r.PathValue("id"))) })
 	mux.HandleFunc("POST /api/nodes/{id}/restart", func(w http.ResponseWriter, r *http.Request) { reply(w, l.Restart(r.PathValue("id"))) })
 	mux.HandleFunc("GET /api/nodes/{id}/logs", func(w http.ResponseWriter, r *http.Request) {

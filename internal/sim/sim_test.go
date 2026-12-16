@@ -315,6 +315,51 @@ func waitFor(t *testing.T, ch <-chan Event, what string, done func(Event) bool) 
 	}
 }
 
+// Admin panel: run commands in a container, read its stats, and edit env and limits with a restart.
+func TestDockerAdmin(t *testing.T) {
+	if exec.Command("docker", "image", "inspect", testImage).Run() != nil {
+		t.Skip("Docker or the workload image is missing")
+	}
+	t.Cleanup(func() { exec.Command("docker", "rm", "-f", "nodelab-test-admin").Run() })
+	l := New([]string{os.Args[0], "work"}, testImage, "http://127.0.0.1:1", "docker")
+	must(t, l.AddNode(Node{ID: "test-admin", Role: "web"}))
+	must(t, l.AddNode(Node{ID: "proc", Role: "web", Runtime: "process"}))
+	if err := l.UpdateNode("proc", Node{CPUs: 1}); err == nil {
+		t.Fatal("process node accepted a CPU limit")
+	}
+	if _, err := l.Exec("test-admin", "true"); err == nil {
+		t.Fatal("exec worked on a stopped node")
+	}
+	must(t, l.Start())
+	defer l.Stop()
+
+	// stdout and stderr arrive on separate streams, so their order isn't fixed
+	if out, err := l.Exec("test-admin", "echo hi; echo oops >&2"); err != nil || !strings.Contains(out, "hi\n") || !strings.Contains(out, "oops\n") {
+		t.Fatalf("exec: %q %v", out, err)
+	}
+	if out, err := l.Exec("test-admin", "exit 3"); err == nil {
+		t.Fatalf("a failing command reported success: %q", out)
+	}
+	if _, err := l.Exec("proc", "true"); err == nil {
+		t.Fatal("exec ran on a process node")
+	}
+	if s, err := l.Stats("test-admin"); err != nil || !strings.HasSuffix(s.CPU, "%") || !strings.Contains(s.Memory, "/") {
+		t.Fatalf("stats: %+v %v", s, err)
+	}
+
+	must(t, l.UpdateNode("test-admin", Node{Env: map[string]string{"GREETING": "hello"}, MemoryMB: 64, CPUs: 0.5}))
+	if out, _ := l.Exec("test-admin", "echo $GREETING"); out != "hello\n" {
+		t.Fatalf("env after update: %q (the node should have restarted with it)", out)
+	}
+	out, err := exec.Command("docker", "inspect", "-f", "{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}}", "nodelab-test-admin").Output()
+	if err != nil || strings.TrimSpace(string(out)) != "67108864 500000000" {
+		t.Fatalf("limits: %q %v", out, err)
+	}
+	if s := l.State(); s.Nodes[1].State != "running" || s.Nodes[1].Port == 0 {
+		t.Fatalf("node after update: %+v", s.Nodes[1])
+	}
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {

@@ -80,3 +80,14 @@ line.cut { stroke: #d64545 !important; stroke-dasharray: 6 5; stroke-width: 2; }
   button, .node circle { transition: none; }
   button:active:not(:disabled) { transform: none; }
 }
+.stats { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
+.stats dt { color: #9aa3b2; }
+.stats dd { margin: 0; font-variant-numeric: tabular-nums; }
+.bad { color: #ff8a8a; }
+.settings .row label { flex: 1; }
+aside input:not([type]), aside textarea { box-sizing: border-box; width: 100%; font: 13px/1.5 ui-monospace, monospace; min-height: 36px; padding: 6px 8px; border-radius: 8px; border: 1px solid #39404d; background: #1a1e25; color: inherit; resize: vertical; }
+aside input[type="number"] { width: 100%; box-sizing: border-box; }
+.term { max-height: 240px; margin-bottom: 8px; }
+.term b { color: #e4e7ec; }
+.term-input input { flex: 1; }
+.error { color: #ff8a8a; margin: 4px 0 0; }

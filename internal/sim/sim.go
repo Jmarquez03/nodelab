@@ -30,6 +30,8 @@ type Node struct {
 	Runtime string            `json:"runtime"`           // "docker" or "process"
 	Env     map[string]string `json:"env,omitempty"`
 	Volume  string            `json:"volume,omitempty"` // docker runtime: mount path of a named volume that survives kill and restart
+	CPUs     float64          `json:"cpus,omitempty"`     // docker runtime: CPU limit, e.g. 0.5
+	MemoryMB int              `json:"memoryMb,omitempty"` // docker runtime: memory limit
 	X       float64           `json:"x"`
 	Y       float64           `json:"y"`
 	State   string            `json:"state"`          // stopped, running, killed, exited
@@ -176,6 +178,55 @@ func (l *Lab) AddNode(n Node) error {
 	if !validID.MatchString(n.ID) {
 		return fmt.Errorf("node id must be 1-40 letters, digits, - or _")
 	}
+	if err := l.check(&n); err != nil {
+		return err
+	}
+	n.Port = 0
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.nodes[n.ID] != nil {
+		return fmt.Errorf("node %q already exists", n.ID)
+	}
+	n.State = "stopped"
+	l.nodes[n.ID] = &n
+	if l.running {
+		if err := l.startNodeLocked(&n); err != nil {
+			return err
+		}
+	}
+	l.changedLocked()
+	return nil
+}
+
+// UpdateNode changes a node's command, image, env and resource limits. A running node restarts with them.
+func (l *Lab) UpdateNode(id string, u Node) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	old := l.nodes[id]
+	if old == nil {
+		return fmt.Errorf("no node %q", id)
+	}
+	n := *old
+	n.Command, n.Image, n.Env, n.CPUs, n.MemoryMB = u.Command, u.Image, u.Env, u.CPUs, u.MemoryMB
+	if err := l.check(&n); err != nil {
+		return err
+	}
+	*old = n
+	if in := l.inst[id]; in != nil {
+		delete(l.inst, id)
+		kill(in)
+		if err := l.startNodeLocked(old); err != nil {
+			old.State, old.Port = "exited", 0
+			l.changedLocked()
+			return err
+		}
+	}
+	l.changedLocked()
+	return nil
+}
+
+// check fills in defaults and rejects settings the node's runtime can't honour.
+func (l *Lab) check(n *Node) error {
 	db, isDB := databases[n.Role]
 	if n.Runtime == "" {
 		n.Runtime = l.DefaultRuntime
@@ -199,21 +250,13 @@ func (l *Lab) AddNode(n Node) error {
 		return fmt.Errorf("a volume needs the docker runtime")
 	case n.Volume != "" && !strings.HasPrefix(n.Volume, "/"):
 		return fmt.Errorf("volume must be an absolute path inside the container, like /data")
+	case (n.CPUs != 0 || n.MemoryMB != 0) && n.Runtime != "docker":
+		return fmt.Errorf("CPU and memory limits need the docker runtime")
+	case n.CPUs < 0 || n.MemoryMB < 0:
+		return fmt.Errorf("limits can't be negative")
+	case n.MemoryMB > 0 && n.MemoryMB < 6:
+		return fmt.Errorf("Docker needs at least 6 MB of memory")
 	}
-	n.Port = 0
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.nodes[n.ID] != nil {
-		return fmt.Errorf("node %q already exists", n.ID)
-	}
-	n.State = "stopped"
-	l.nodes[n.ID] = &n
-	if l.running {
-		if err := l.startNodeLocked(&n); err != nil {
-			return err
-		}
-	}
-	l.changedLocked()
 	return nil
 }
 
@@ -527,6 +570,12 @@ func (l *Lab) startNodeLocked(n *Node) error {
 		args := []string{"run", "-d", "--rm", "--name", in.name, "-p", "127.0.0.1::" + cport}
 		if n.Volume != "" {
 			args = append(args, "-v", VolumeName(n.ID)+":"+n.Volume) // Docker creates the volume on first use
+		}
+		if n.CPUs > 0 {
+			args = append(args, "--cpus", strconv.FormatFloat(n.CPUs, 'f', -1, 64))
+		}
+		if n.MemoryMB > 0 {
+			args = append(args, "--memory", strconv.Itoa(n.MemoryMB)+"m")
 		}
 		for k, v := range env {
 			args = append(args, "-e", k+"="+v)
