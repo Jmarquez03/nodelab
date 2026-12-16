@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Resources, Settings, Terminal, Traffic } from './NodeAdmin.jsx'
 
 const R = 28 // node radius
 const DOT_MS = 700 // how long a message dot takes to cross an edge
@@ -36,6 +37,7 @@ export default function App() {
   const dots = useRef([]) // { edge, t0, ok }
   const hits = useRef({}) // edge id -> [{ t, ok }] from the last second
   const logs = useRef({}) // edge id -> latest messages, newest first
+  const samples = useRef({}) // edge id -> messages from the last 10 s, for node traffic stats
   const drag = useRef(null)
   const svg = useRef(null)
   const [nodeLog, setNodeLog] = useState('')
@@ -82,6 +84,8 @@ export default function App() {
       const log = (logs.current[e.edge] = logs.current[e.edge] || [])
       log.unshift(e)
       log.length = Math.min(log.length, 30)
+      const s = (samples.current[e.edge] = (samples.current[e.edge] || []).filter((x) => now - x.t < 10000))
+      s.push({ t: now, status: e.status, ms: e.ms, path: e.path })
     }
     let raf
     const loop = () => {
@@ -142,6 +146,8 @@ export default function App() {
 
   const selNode = sel?.kind === 'node' && byId[sel.id]
   const selEdge = sel?.kind === 'edge' && lab.edges.find((e) => e.id === sel.id)
+  const inbound = selNode ? lab.edges.filter((e) => e.to === selNode.id) : []
+  const inSamples = inbound.flatMap((e) => (samples.current[e.id] || []).filter((x) => now - x.t < 10000))
   const setFaults = (e, patch) => run(api('PUT', `/edges/${e.id}/faults`, { latencyMs: e.latencyMs, dropPct: e.dropPct, partitioned: e.partitioned, ...patch }))
   const width = Math.max(0, ...lab.nodes.map((n) => n.x)) + R + 40
   const height = Math.max(0, ...lab.nodes.map((n) => n.y)) + R + 40
@@ -289,6 +295,10 @@ export default function App() {
                 </div>
               )}
               {!lab.running && <p className="hint">Start the lab to kill or restart nodes.</p>}
+              <h3>Traffic in</h3>
+              {inbound.length ? <Traffic samples={inSamples} tcp={inbound.some((e) => e.tcp)} /> : <p className="hint">No edges into {selNode.id}.</p>}
+              <h3>Resources</h3>
+              <Resources node={selNode} />
               <h3>Logs</h3>
               {nodeLog ? (
                 <pre className="nodelog" ref={logBox} tabIndex={0} aria-label={`${selNode.id} logs`}
@@ -298,6 +308,10 @@ export default function App() {
               ) : (
                 <p className="hint">No output yet. Logs appear here once the node starts, and are kept across restarts.</p>
               )}
+              <h3>Terminal</h3>
+              <Terminal key={"term-" + selNode.id} node={selNode} />
+              <h3>Settings</h3>
+              <Settings key={"settings-" + selNode.id} node={selNode} run={run} api={api} />
             </>
           )}
           {selEdge && (
