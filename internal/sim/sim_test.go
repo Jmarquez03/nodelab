@@ -1,12 +1,17 @@
 package sim
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -153,6 +158,146 @@ func TestDockerVolumeAndLogs(t *testing.T) {
 	if exec.Command("docker", "volume", "inspect", VolumeName(id)).Run() == nil {
 		t.Fatalf("volume %s still exists after delete with removeVolume", VolumeName(id))
 	}
+}
+
+// Real Redis and Postgres behind the raw TCP proxy: data survives a kill, latency slows each
+// command, a partition cuts open connections and refuses new ones, and Postgres answers through it.
+func TestDockerDatabases(t *testing.T) {
+	for _, img := range []string{testImage, databases["redis"].image, databases["postgres"].image} {
+		if exec.Command("docker", "image", "inspect", img).Run() != nil {
+			t.Skip("Docker or the image " + img + " is missing")
+		}
+	}
+	for _, id := range []string{"test-redis", "test-pg"} {
+		exec.Command("docker", "volume", "rm", "-f", VolumeName(id)).Run()
+		t.Cleanup(func() {
+			exec.Command("docker", "rm", "-f", "nodelab-"+id).Run()
+			exec.Command("docker", "volume", "rm", "-f", VolumeName(id)).Run()
+		})
+	}
+	l := New([]string{os.Args[0], "work"}, testImage, "http://127.0.0.1:1", "docker")
+	must(t, l.AddNode(Node{ID: "app", Role: "web", Runtime: "process"})) // only here so the edges have a caller
+	must(t, l.AddNode(Node{ID: "test-redis", Role: "redis"}))
+	must(t, l.AddNode(Node{ID: "test-pg", Role: "postgres"}))
+	must(t, l.AddEdge("app", "test-redis"))
+	must(t, l.AddEdge("app", "test-pg"))
+	if s := l.State(); !s.Edges[0].TCP || s.Nodes[1].Volume != "/var/lib/postgresql/data" {
+		t.Fatalf("database edges must be TCP and get a default volume: %+v %+v", s.Edges, s.Nodes)
+	}
+	ch, cancel := l.Subscribe()
+	defer cancel()
+	must(t, l.Start())
+	defer l.Stop()
+	proxy := func(edge string) string {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return net.JoinHostPort("127.0.0.1", strconv.Itoa(l.ports[edge]))
+	}
+
+	// dialRedis retries until Redis answers PING through the proxy.
+	dialRedis := func() (net.Conn, *bufio.Reader) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			if c, err := net.DialTimeout("tcp", proxy("app__test-redis"), time.Second); err == nil {
+				r := bufio.NewReader(c)
+				if reply, err := redis(c, r, "PING"); err == nil && reply == "PONG" {
+					return c, r
+				}
+				c.Close()
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("redis never answered PING through the proxy")
+			}
+			time.Sleep(300 * time.Millisecond)
+		}
+	}
+	c, r := dialRedis()
+	if reply, err := redis(c, r, "SET", "k", "v1"); err != nil || reply != "OK" {
+		t.Fatalf("SET: %q %v", reply, err)
+	}
+
+	must(t, l.SetFaults("app__test-redis", 300, 0, false))
+	start := time.Now()
+	if _, err := redis(c, r, "PING"); err != nil || time.Since(start) < 300*time.Millisecond {
+		t.Fatalf("PING with 300ms latency took %v (err %v)", time.Since(start), err)
+	}
+	must(t, l.SetFaults("app__test-redis", 0, 0, false))
+
+	must(t, l.SetFaults("app__test-redis", 0, 0, true))
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := r.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("open connection survived a partition (err %v)", err)
+	}
+	if c2, err := net.DialTimeout("tcp", proxy("app__test-redis"), time.Second); err == nil {
+		c2.SetReadDeadline(time.Now().Add(3 * time.Second))
+		if _, err := c2.Read(make([]byte, 1)); errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatal("new connection was not refused during the partition")
+		}
+		c2.Close()
+	}
+	must(t, l.SetFaults("app__test-redis", 0, 0, false))
+
+	must(t, l.Kill("test-redis"))
+	must(t, l.Restart("test-redis"))
+	c, r = dialRedis()
+	if reply, err := redis(c, r, "GET", "k"); err != nil || reply != "v1" {
+		t.Fatalf("GET after kill and restart: %q %v (the volume should keep it)", reply, err)
+	}
+	c.Close()
+
+	// Postgres answers an SSLRequest with one byte: 'N' (no SSL) or 'S'.
+	deadline := time.Now().Add(30 * time.Second) // first start runs initdb
+	for {
+		if pc, err := net.DialTimeout("tcp", proxy("app__test-pg"), time.Second); err == nil {
+			pc.Write([]byte{0, 0, 0, 8, 4, 210, 22, 47}) // length 8, code 80877103
+			pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+			b := make([]byte, 1)
+			_, err := pc.Read(b)
+			pc.Close()
+			if err == nil && (b[0] == 'N' || b[0] == 'S') {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("postgres never answered through the proxy")
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	waitFor(t, ch, "a TCP close event with bytes", func(e Event) bool {
+		return e.Method == "TCP" && e.Path == "close" && e.Bytes > 0
+	})
+	must(t, l.DeleteNode("test-redis", true))
+	must(t, l.DeleteNode("test-pg", true))
+}
+
+// redis sends one command in RESP and returns a simple or bulk string reply.
+func redis(c net.Conn, r *bufio.Reader, args ...string) (string, error) {
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	var b strings.Builder
+	fmt.Fprintf(&b, "*%d\r\n", len(args))
+	for _, a := range args {
+		fmt.Fprintf(&b, "$%d\r\n%s\r\n", len(a), a)
+	}
+	if _, err := c.Write([]byte(b.String())); err != nil {
+		return "", err
+	}
+	line, err := r.ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+	line = strings.TrimRight(line, "\r\n")
+	switch {
+	case strings.HasPrefix(line, "+"):
+		return line[1:], nil
+	case strings.HasPrefix(line, "$-1"):
+		return "", nil
+	case strings.HasPrefix(line, "$"):
+		body, err := r.ReadString('\n')
+		return strings.TrimRight(body, "\r\n"), err
+	}
+	return "", fmt.Errorf("redis: %s", line)
 }
 
 func waitFor(t *testing.T, ch <-chan Event, what string, done func(Event) bool) {
