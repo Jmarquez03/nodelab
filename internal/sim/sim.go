@@ -23,19 +23,19 @@ import (
 )
 
 type Node struct {
-	ID      string            `json:"id"`
-	Role    string            `json:"role,omitempty"`    // built-in workload: client, lb, web
-	Command []string          `json:"command,omitempty"` // bring-your-own: process command or container args
-	Image   string            `json:"image,omitempty"`   // bring-your-own Docker image
-	Runtime string            `json:"runtime"`           // "docker" or "process"
-	Env     map[string]string `json:"env,omitempty"`
-	Volume  string            `json:"volume,omitempty"` // docker runtime: mount path of a named volume that survives kill and restart
-	CPUs     float64          `json:"cpus,omitempty"`     // docker runtime: CPU limit, e.g. 0.5
-	MemoryMB int              `json:"memoryMb,omitempty"` // docker runtime: memory limit
-	X       float64           `json:"x"`
-	Y       float64           `json:"y"`
-	State   string            `json:"state"`          // stopped, running, killed, exited
-	Port    int               `json:"port,omitempty"` // while running: where clients on this machine reach it (127.0.0.1:port)
+	ID       string            `json:"id" yaml:"id"`
+	Role     string            `json:"role,omitempty" yaml:"role,omitempty"`       // built-in workload: client, lb, web, postgres, redis
+	Command  []string          `json:"command,omitempty" yaml:"command,omitempty"` // bring-your-own: process command or container args
+	Image    string            `json:"image,omitempty" yaml:"image,omitempty"`     // bring-your-own Docker image
+	Runtime  string            `json:"runtime" yaml:"runtime,omitempty"`           // "docker" or "process"; empty in YAML means the lab's default
+	Env      map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
+	Volume   string            `json:"volume,omitempty" yaml:"volume,omitempty"`     // docker runtime: mount path of a named volume that survives kill and restart
+	CPUs     float64           `json:"cpus,omitempty" yaml:"cpus,omitempty"`         // docker runtime: CPU limit, e.g. 0.5
+	MemoryMB int               `json:"memoryMb,omitempty" yaml:"memoryMb,omitempty"` // docker runtime: memory limit
+	X        float64           `json:"x" yaml:"x"`
+	Y        float64           `json:"y" yaml:"y"`
+	State    string            `json:"state" yaml:"-"`          // stopped, running, killed, exited
+	Port     int               `json:"port,omitempty" yaml:"-"` // while running: where clients on this machine reach it (127.0.0.1:port)
 }
 
 // databases are built-in roles that run an official image (Docker only). Edges into them use the raw TCP proxy.
@@ -54,13 +54,13 @@ var databases = map[string]struct {
 func VolumeName(id string) string { return "nodelab-" + id }
 
 type Edge struct {
-	ID          string `json:"id"`
-	From        string `json:"from"`
-	To          string `json:"to"`
-	LatencyMs   int    `json:"latencyMs"`
-	DropPct     int    `json:"dropPct"`
-	Partitioned bool   `json:"partitioned"`
-	TCP         bool   `json:"tcp,omitempty"` // into a database: raw TCP proxy instead of HTTP
+	ID          string `json:"id" yaml:"-"`
+	From        string `json:"from" yaml:"from"`
+	To          string `json:"to" yaml:"to"`
+	LatencyMs   int    `json:"latencyMs" yaml:"latencyMs,omitempty"`
+	DropPct     int    `json:"dropPct" yaml:"dropPct,omitempty"`
+	Partitioned bool   `json:"partitioned" yaml:"partitioned,omitempty"`
+	TCP         bool   `json:"tcp,omitempty" yaml:"-"` // into a database: raw TCP proxy instead of HTTP
 }
 
 type State struct {

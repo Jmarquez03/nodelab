@@ -1,0 +1,8 @@
+description: PostgreSQL and Redis in Docker with data volumes, behind TCP proxies. Use each node's terminal, or connect your own client to its port.
+nodes:
+  - {id: app, role: web, x: 160, y: 260}
+  - {id: postgres1, role: postgres, x: 480, y: 160}
+  - {id: redis1, role: redis, x: 480, y: 360}
+edges:
+  - {from: app, to: postgres1}
+  - {from: app, to: redis1}

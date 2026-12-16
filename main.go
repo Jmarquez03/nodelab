@@ -12,6 +12,7 @@ import (
 
 	"github.com/Jmarquez03/nodelab/internal/sim"
 	"github.com/Jmarquez03/nodelab/internal/work"
+	"github.com/Jmarquez03/nodelab/templates"
 )
 
 const (
@@ -30,7 +31,7 @@ func main() {
 		}
 		return
 	}
-	fmt.Fprintln(os.Stderr, "usage: nodelab server | nodelab work <role>")
+	fmt.Fprintln(os.Stderr, "usage: nodelab server [file.nodelab.yaml] | nodelab work <role>")
 	os.Exit(2)
 }
 
@@ -46,7 +47,7 @@ func serve() {
 		log.Printf("Docker or the %s image not found; nodes default to processes (build it with: docker build -t %s .)", image, image)
 	}
 	l := sim.New([]string{self, "work"}, image, "http://"+addr, runtime)
-	seedDemo(l)
+	seed(l)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -58,24 +59,18 @@ func serve() {
 	}
 }
 
-// seedDemo loads client -> lb -> web1..3 so a fresh lab has something to start.
-func seedDemo(l *sim.Lab) {
-	nodes := []sim.Node{
-		{ID: "client", Role: "client", X: 120, Y: 260},
-		{ID: "lb", Role: "lb", X: 360, Y: 260},
-		{ID: "web1", Role: "web", X: 620, Y: 120},
-		{ID: "web2", Role: "web", X: 620, Y: 260},
-		{ID: "web3", Role: "web", X: 620, Y: 400},
+// seed loads the topology file named after "server", or the web-tier template, so a fresh lab has something to start.
+func seed(l *sim.Lab) {
+	t, err := templates.Get("web-tier")
+	if len(os.Args) >= 3 {
+		var b []byte
+		if b, err = os.ReadFile(os.Args[2]); err == nil {
+			t, err = sim.ParseTopology(b)
+		}
 	}
-	for _, n := range nodes {
-		must(l.AddNode(n))
+	if err == nil {
+		err = l.Load(t)
 	}
-	for _, e := range [][2]string{{"client", "lb"}, {"lb", "web1"}, {"lb", "web2"}, {"lb", "web3"}} {
-		must(l.AddEdge(e[0], e[1]))
-	}
-}
-
-func must(err error) {
 	if err != nil {
 		log.Fatal(err)
 	}

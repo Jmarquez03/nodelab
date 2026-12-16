@@ -1,0 +1,12 @@
+description: The web tier with faults already in place. web2 is cut off and web3 is slow; see how the load balancer copes.
+nodes:
+  - {id: client, role: client, x: 120, y: 260}
+  - {id: lb, role: lb, x: 360, y: 260}
+  - {id: web1, role: web, x: 620, y: 120}
+  - {id: web2, role: web, x: 620, y: 260}
+  - {id: web3, role: web, x: 620, y: 400}
+edges:
+  - {from: client, to: lb}
+  - {from: lb, to: web1}
+  - {from: lb, to: web2, partitioned: true}
+  - {from: lb, to: web3, latencyMs: 400, dropPct: 10}

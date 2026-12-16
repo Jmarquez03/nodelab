@@ -91,3 +91,8 @@ aside input[type="number"] { width: 100%; box-sizing: border-box; }
 .term b { color: #e4e7ec; }
 .term-input input { flex: 1; }
 .error { color: #ff8a8a; margin: 4px 0 0; }
+a.button { display: inline-flex; align-items: center; font: inherit; min-height: 36px; padding: 0 14px; border-radius: 8px; border: 1px solid #39404d; background: #1f242d; color: inherit; text-decoration: none; box-sizing: border-box; }
+a.button:hover { background: #2a313c; }
+.templates { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+.templates li { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; }
+.templates p { margin: 2px 0 0; font-size: 13px; }
