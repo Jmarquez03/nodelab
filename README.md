@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.svg" width="96" height="96" alt="nodelab logo: five nodes whose edges spell N and L"></p>
+
 # nodelab
 
 A local lab for building, running, and breaking real distributed systems on one or a few machines.
