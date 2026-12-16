@@ -191,12 +191,12 @@ func (l *Lab) AddNode(n Node) error {
 	if !validID.MatchString(n.ID) {
 		return fmt.Errorf("node id must be 1-40 letters, digits, - or _")
 	}
-	if err := l.check(&n); err != nil {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.check(&n); err != nil { // under the lock: it reads DefaultRuntime
 		return err
 	}
 	n.Port = 0
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	if l.nodes[n.ID] != nil {
 		return fmt.Errorf("node %q already exists", n.ID)
 	}
@@ -729,3 +729,15 @@ type statusWriter struct {
 }
 
 func (w *statusWriter) WriteHeader(code int) { w.status = code; w.ResponseWriter.WriteHeader(code) }
+
+// SetDefaultRuntime changes the runtime for nodes added without one: the wizard's Docker-or-processes choice.
+func (l *Lab) SetDefaultRuntime(rt string) error {
+	if rt != "docker" && rt != "process" {
+		return fmt.Errorf("runtime must be docker or process")
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.DefaultRuntime = rt
+	l.changedLocked()
+	return nil
+}

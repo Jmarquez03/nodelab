@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { LoadSettings, Resources, Scale, Settings, Terminal, Traffic } from './NodeAdmin.jsx'
 import { LabFiles } from './LabFiles.jsx'
 import { HostPicker, Machines } from './Machines.jsx'
+import { Setup } from './Setup.jsx'
 
 const R = 28 // node radius
 const DOT_MS = 700 // how long a message dot takes to cross an edge
@@ -44,6 +45,12 @@ export default function App() {
   const svg = useRef(null)
   const [nodeLog, setNodeLog] = useState('')
   const [confirmDel, setConfirmDel] = useState(null) // node id waiting for the keep-or-delete-data choice
+  const [setupOpen, setSetupOpen] = useState(false)
+  const [templates, setTemplates] = useState([])
+  useEffect(() => {
+    fetch('/api/setup/settings').then((r) => r.json()).then((s) => !s.done && setSetupOpen(true), () => {})
+    fetch('/api/templates').then((r) => r.json()).then(setTemplates, () => {})
+  }, [])
   const logBox = useRef(null)
   const stickToEnd = useRef(true) // follow new output unless the user scrolled up to read
   const selId = sel?.kind === 'node' ? sel.id : null
@@ -178,7 +185,9 @@ export default function App() {
           {connect === undefined ? 'Connect' : connect === null ? 'Pick the caller…' : `${connect} → pick the target…`}
         </button>
         <span className="hint">New nodes run as {lab.defaultRuntime === 'docker' ? 'Docker containers' : 'processes'}</span>
+        <button className="push-right" onClick={() => setSetupOpen(true)}>Setup</button>
       </header>
+      {setupOpen && <Setup templates={templates} api={api} onClose={() => setSetupOpen(false)} />}
       {!live && (
         <p className="banner" role="status">Can't reach the nodelab server. Retrying… Check that <code>nodelab server</code> is still running.</p>
       )}

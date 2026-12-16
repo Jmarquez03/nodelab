@@ -10,15 +10,43 @@ import (
 	"net/url"
 
 	"github.com/Jmarquez03/nodelab/internal/mcpserver"
+	"github.com/Jmarquez03/nodelab/internal/setup"
 	"github.com/Jmarquez03/nodelab/internal/sim"
 	"github.com/Jmarquez03/nodelab/templates"
 	"github.com/Jmarquez03/nodelab/web"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func handler(l *sim.Lab) http.Handler {
+func handler(l *sim.Lab, st *setup.Setup) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, l.State()) })
+	mux.HandleFunc("GET /api/setup", func(w http.ResponseWriter, r *http.Request) {
+		s := st.Check()
+		s.Runtime = l.State().DefaultRuntime
+		writeJSON(w, s)
+	})
+	mux.HandleFunc("GET /api/setup/settings", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, st.Load()) }) // fast: no Docker probe
+	mux.HandleFunc("POST /api/setup/jobs/{name}", func(w http.ResponseWriter, r *http.Request) { reply(w, st.Start(r.PathValue("name"))) })
+	mux.HandleFunc("POST /api/setup/finish", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Runtime  string `json:"runtime"`
+			Template string `json:"template"`
+		}
+		if !readJSON(w, r, &b) {
+			return
+		}
+		err := l.SetDefaultRuntime(b.Runtime)
+		if err == nil && b.Template != "" {
+			var t sim.Topology
+			if t, err = templates.Get(b.Template); err == nil {
+				err = l.Load(t)
+			}
+		}
+		if err == nil {
+			err = st.Save(setup.Settings{Runtime: b.Runtime, Done: true})
+		}
+		reply(w, err)
+	})
 	mux.HandleFunc("GET /api/hosts", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, l.Hosts()) })
 	mux.HandleFunc("GET /api/join", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, map[string]string{"command": l.Join}) })
 	mux.HandleFunc("GET /api/peers", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, l.Peers(r.URL.Query().Get("node"))) })
