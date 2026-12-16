@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { LoadSettings, Resources, Scale, Settings, Terminal, Traffic } from './NodeAdmin.jsx'
 import { LabFiles } from './LabFiles.jsx'
+import { HostPicker, Machines } from './Machines.jsx'
 
 const R = 28 // node radius
 const DOT_MS = 700 // how long a message dot takes to cross an edge
@@ -146,6 +147,7 @@ export default function App() {
   }
 
   const selNode = sel?.kind === 'node' && byId[sel.id]
+  const hostOf = (n) => n.host && (lab.hosts || []).find((h) => h.name === n.host)
   const selEdge = sel?.kind === 'edge' && lab.edges.find((e) => e.id === sel.id)
   const inbound = selNode ? lab.edges.filter((e) => e.to === selNode.id) : []
   const inSamples = inbound.flatMap((e) => (samples.current[e.id] || []).filter((x) => now - x.t < 10000))
@@ -232,7 +234,7 @@ export default function App() {
             {lab.nodes.map((n) => (
               <g key={n.id} className={`node ${n.state}` + (sel?.id === n.id ? ' selected' : '') + (connect === n.id ? ' source' : '')}
                 transform={`translate(${n.x},${n.y})`}
-                role="button" tabIndex={0} aria-label={`${n.id}, ${kind(n)}, ${n.state}. Arrow keys move it.`}
+                role="button" tabIndex={0} aria-label={`${n.id}, ${kind(n)}, ${n.state}${n.host ? `, on ${n.host}` : ''}. Arrow keys move it.`}
                 onKeyDown={(ev) => {
                   const step = { ArrowLeft: [-20, 0], ArrowRight: [20, 0], ArrowUp: [0, -20], ArrowDown: [0, 20] }[ev.key]
                   if (step) {
@@ -266,7 +268,7 @@ export default function App() {
                 onPointerCancel={() => (drag.current = null)}>
                 <circle r={R} />
                 <text y="4" textAnchor="middle">{n.id}</text>
-                <text y={R + 18} textAnchor="middle" className="sub">{kind(n)} · {n.state}</text>
+                <text y={R + 18} textAnchor="middle" className="sub">{kind(n)} · {n.state}{n.host ? ` · ${n.host}` : ''}</text>
               </g>
             ))}
           </svg>
@@ -277,8 +279,12 @@ export default function App() {
               <h2>{selNode.id}</h2>
               <p className="meta">
                 {kind(selNode)} · {selNode.runtime} · <b>{selNode.state}</b>
-                {selNode.port > 0 && <> · <code>127.0.0.1:{selNode.port}</code></>}
+                {selNode.port > 0 && <> · <code>{hostOf(selNode)?.addr || '127.0.0.1'}:{selNode.port}</code></>}
               </p>
+              {selNode.state === 'lost' && (
+                <p className="meta warn" role="status">{selNode.host} stopped sending heartbeats, so {selNode.id} counts as down. It starts again when {selNode.host} reconnects.</p>
+              )}
+              {(lab.hosts || []).length > 1 && <HostPicker node={selNode} hosts={lab.hosts} run={run} api={api} />}
               {selNode.volume && (
                 <p className="meta">Data volume <code>nodelab-{selNode.id}</code> at <code>{selNode.volume}</code>, kept across kill and restart</p>
               )}
@@ -378,6 +384,7 @@ export default function App() {
                 <li><svg width="24" height="12" aria-hidden="true"><line x1="0" y1="6" x2="24" y2="6" className="cut" /></svg> Partitioned edge</li>
               </ul>
               <LabFiles run={run} />
+              <Machines hosts={lab.hosts || []} nodes={lab.nodes} />
             </>
           )}
         </aside>

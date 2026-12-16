@@ -29,7 +29,7 @@ export function Traffic({ samples, tcp }) {
 // CPU and memory of a running container, from docker stats (which takes about a second per read).
 export function Resources({ node }) {
   const [stats, setStats] = useState(null)
-  const live = node.runtime === 'docker' && node.state === 'running'
+  const live = node.runtime === 'docker' && node.state === 'running' && !node.host
   useEffect(() => {
     setStats(null)
     if (!live) return
@@ -50,6 +50,7 @@ export function Resources({ node }) {
       clearTimeout(timer)
     }
   }, [node.id, live])
+  if (node.host) return <p className="hint">Shown only for nodes on this machine for now; {node.id} runs on {node.host}.</p>
   if (node.runtime !== 'docker') return <p className="hint">CPU and memory are shown for Docker nodes.</p>
   if (!live) return <p className="hint">Shown while the node runs.</p>
   if (!stats) return <p className="hint">Reading…</p>
@@ -126,6 +127,7 @@ export function Terminal({ node }) {
   const [cmd, setCmd] = useState('')
   const [busy, setBusy] = useState(false)
   const [history, setHistory] = useState([]) // newest last
+  if (node.host) return <p className="hint">{node.id} runs on {node.host}. The terminal works only for nodes on this machine for now.</p>
   if (node.runtime !== 'docker') return <p className="hint">{node.id} runs as a process on this machine; use your own terminal.</p>
   const live = node.state === 'running'
 

@@ -90,6 +90,7 @@ type Lab struct {
 	Image          string   // Docker image for built-in roles
 	AgentURL       string   // base URL nodes poll for live peers
 	DefaultRuntime string
+	Join           string // command other machines run to join, shown in the UI; empty if the agent port is off
 	LAN            string // address for traffic between machines: remote nodes and the proxies they call listen here
 
 	mu      sync.Mutex
@@ -539,8 +540,13 @@ func (l *Lab) startNodeLocked(n *Node) error {
 	l.gen++
 	in := &instance{host: l.remoteLocked(n), gen: l.gen}
 	if in.host != "" {
-		if h := l.hosts[in.host]; h == nil || h.Lost {
-			return fmt.Errorf("%s runs on %s, which isn't connected; start nodelab agent there", n.ID, in.host)
+		switch h := l.hosts[in.host]; {
+		case h == nil:
+			return fmt.Errorf("%s runs on %s, which has never joined; start nodelab agent there", n.ID, in.host)
+		case h.Lost:
+			fmt.Fprintf(lb, "--- waiting for %s to reconnect %s ---\n", in.host, time.Now().Format("15:04:05"))
+			n.State, n.Port = "lost", 0 // starts when the host's heartbeats return
+			return nil
 		}
 		fmt.Fprintf(lb, "--- starting on %s %s ---\n", in.host, time.Now().Format("15:04:05"))
 		l.inst[n.ID] = in // the agent picks it up from its next heartbeat reply
@@ -647,7 +653,7 @@ func freePort() (int, error) {
 func (l *Lab) startProxyLocked(e *Edge) error {
 	bind := "127.0.0.1:0"
 	if from := l.nodes[e.From]; from != nil && l.remoteLocked(from) != "" {
-		// shortcut: decided when the proxy starts, so moving a node to another host needs a Stop/Start; anyone on the LAN can call through it
+		// shortcut: anyone on the LAN can call through it; add the join secret to proxied calls if that matters
 		bind = net.JoinHostPort(l.LAN, "0")
 	}
 	ln, err := net.Listen("tcp", bind)
