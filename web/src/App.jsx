@@ -7,6 +7,7 @@ const DRAG_SLOP = 4 // px of movement before a press becomes a drag
 const ROLES = ['client', 'lb', 'web']
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 const isOk = (status) => status >= 200 && status < 400
+const kind = (n) => n.role || n.image?.replace(/:latest$/, '') || 'custom'
 
 const api = (method, path, body) =>
   fetch('/api' + path, {
@@ -29,6 +30,34 @@ export default function App() {
   const logs = useRef({}) // edge id -> latest messages, newest first
   const drag = useRef(null)
   const svg = useRef(null)
+  const [nodeLog, setNodeLog] = useState('')
+  const [confirmDel, setConfirmDel] = useState(null) // node id waiting for the keep-or-delete-data choice
+  const logBox = useRef(null)
+  const stickToEnd = useRef(true) // follow new output unless the user scrolled up to read
+  const selId = sel?.kind === 'node' ? sel.id : null
+
+  useEffect(() => {
+    setNodeLog('')
+    setConfirmDel(null)
+    stickToEnd.current = true
+    if (!selId) return
+    let gone = false
+    const poll = () =>
+      fetch(`/api/nodes/${selId}/logs`)
+        .then((r) => (r.ok ? r.text() : ''))
+        .then((t) => !gone && setNodeLog(t), () => {})
+    poll()
+    const timer = setInterval(poll, 1000)
+    return () => {
+      gone = true
+      clearInterval(timer)
+    }
+  }, [selId])
+
+  useEffect(() => {
+    const box = logBox.current
+    if (box && stickToEnd.current) box.scrollTop = box.scrollHeight
+  }, [nodeLog])
 
   useEffect(() => {
     const es = new EventSource('/api/events')
@@ -95,6 +124,11 @@ export default function App() {
       ev.preventDefault()
       fn()
     }
+  }
+
+  const deleteNode = (id, withData) => {
+    setSel(null)
+    run(api('DELETE', `/nodes/${id}` + (withData ? '?volume=delete' : '')))
   }
 
   const selNode = sel?.kind === 'node' && byId[sel.id]
@@ -174,7 +208,7 @@ export default function App() {
             {lab.nodes.map((n) => (
               <g key={n.id} className={`node ${n.state}` + (sel?.id === n.id ? ' selected' : '') + (connect === n.id ? ' source' : '')}
                 transform={`translate(${n.x},${n.y})`}
-                role="button" tabIndex={0} aria-label={`${n.id}, ${n.role || 'custom'}, ${n.state}. Arrow keys move it.`}
+                role="button" tabIndex={0} aria-label={`${n.id}, ${kind(n)}, ${n.state}. Arrow keys move it.`}
                 onKeyDown={(ev) => {
                   const step = { ArrowLeft: [-20, 0], ArrowRight: [20, 0], ArrowUp: [0, -20], ArrowDown: [0, 20] }[ev.key]
                   if (step) {
@@ -208,7 +242,7 @@ export default function App() {
                 onPointerCancel={() => (drag.current = null)}>
                 <circle r={R} />
                 <text y="4" textAnchor="middle">{n.id}</text>
-                <text y={R + 18} textAnchor="middle" className="sub">{n.role || 'custom'} · {n.state}</text>
+                <text y={R + 18} textAnchor="middle" className="sub">{kind(n)} · {n.state}</text>
               </g>
             ))}
           </svg>
@@ -217,13 +251,40 @@ export default function App() {
           {selNode && (
             <>
               <h2>{selNode.id}</h2>
-              <p className="meta">{selNode.role || 'custom'} · {selNode.runtime} · <b>{selNode.state}</b></p>
+              <p className="meta">
+                {kind(selNode)} · {selNode.runtime} · <b>{selNode.state}</b>
+                {selNode.port > 0 && <> · <code>127.0.0.1:{selNode.port}</code></>}
+              </p>
+              {selNode.volume && (
+                <p className="meta">Data volume <code>nodelab-{selNode.id}</code> at <code>{selNode.volume}</code>, kept across kill and restart</p>
+              )}
               <div className="row">
                 <button disabled={selNode.state !== 'running'} onClick={() => run(api('POST', `/nodes/${selNode.id}/kill`))}>Kill</button>
                 <button disabled={!lab.running} onClick={() => run(api('POST', `/nodes/${selNode.id}/restart`))}>Restart</button>
-                <button className="danger" onClick={() => { setSel(null); run(api('DELETE', `/nodes/${selNode.id}`)) }}>Delete node</button>
+                {confirmDel !== selNode.id && (
+                  <button className="danger" onClick={() => (selNode.volume ? setConfirmDel(selNode.id) : deleteNode(selNode.id, false))}>Delete node</button>
+                )}
               </div>
+              {confirmDel === selNode.id && (
+                <div className="confirm" role="group" aria-label={`Delete ${selNode.id}`}>
+                  <p>Delete {selNode.id}? Keep its data to get it back by adding a node with the same name. Deleted data can't be recovered.</p>
+                  <div className="row">
+                    <button onClick={() => deleteNode(selNode.id, false)}>Delete, keep data</button>
+                    <button className="danger" onClick={() => deleteNode(selNode.id, true)}>Delete node and data</button>
+                  </div>
+                  <button className="link" onClick={() => setConfirmDel(null)}>Cancel</button>
+                </div>
+              )}
               {!lab.running && <p className="hint">Start the lab to kill or restart nodes.</p>}
+              <h3>Logs</h3>
+              {nodeLog ? (
+                <pre className="nodelog" ref={logBox} tabIndex={0} aria-label={`${selNode.id} logs`}
+                  onScroll={(ev) => { const b = ev.currentTarget; stickToEnd.current = b.scrollHeight - b.scrollTop - b.clientHeight < 24 }}>
+                  {nodeLog.split('\n').slice(-300).join('\n')}
+                </pre>
+              ) : (
+                <p className="hint">No output yet. Logs appear here once the node starts, and are kept across restarts.</p>
+              )}
             </>
           )}
           {selEdge && (

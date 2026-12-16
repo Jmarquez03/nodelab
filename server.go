@@ -32,7 +32,19 @@ func handler(l *sim.Lab) http.Handler {
 	})
 	mux.HandleFunc("POST /api/nodes/{id}/kill", func(w http.ResponseWriter, r *http.Request) { reply(w, l.Kill(r.PathValue("id"))) })
 	mux.HandleFunc("POST /api/nodes/{id}/restart", func(w http.ResponseWriter, r *http.Request) { reply(w, l.Restart(r.PathValue("id"))) })
-	mux.HandleFunc("DELETE /api/nodes/{id}", func(w http.ResponseWriter, r *http.Request) { reply(w, l.DeleteNode(r.PathValue("id"))) })
+	mux.HandleFunc("GET /api/nodes/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
+		text, err := l.Logs(r.PathValue("id"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		fmt.Fprint(w, text)
+	})
+	// ?volume=delete also removes the node's data volume; by default it is kept
+	mux.HandleFunc("DELETE /api/nodes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, l.DeleteNode(r.PathValue("id"), r.URL.Query().Get("volume") == "delete"))
+	})
 	mux.HandleFunc("POST /api/edges", func(w http.ResponseWriter, r *http.Request) {
 		var p struct{ From, To string }
 		if readJSON(w, r, &p) {

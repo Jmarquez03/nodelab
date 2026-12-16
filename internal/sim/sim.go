@@ -28,10 +28,15 @@ type Node struct {
 	Image   string            `json:"image,omitempty"`   // bring-your-own Docker image
 	Runtime string            `json:"runtime"`           // "docker" or "process"
 	Env     map[string]string `json:"env,omitempty"`
+	Volume  string            `json:"volume,omitempty"` // docker runtime: mount path of a named volume that survives kill and restart
 	X       float64           `json:"x"`
 	Y       float64           `json:"y"`
-	State   string            `json:"state"` // stopped, running, killed, exited
+	State   string            `json:"state"`          // stopped, running, killed, exited
+	Port    int               `json:"port,omitempty"` // while running: where clients on this machine reach it (127.0.0.1:port)
 }
+
+// VolumeName is the Docker volume holding a node's data.
+func VolumeName(id string) string { return "nodelab-" + id }
 
 type Edge struct {
 	ID          string `json:"id"`
@@ -73,6 +78,7 @@ type Lab struct {
 	inst    map[string]*instance
 	proxies map[string]*http.Server
 	ports   map[string]int // edge ID -> proxy port
+	logs    map[string]*logBuf
 
 	subMu sync.Mutex
 	subs  map[chan Event]struct{}
@@ -93,8 +99,21 @@ func New(workCmd []string, image, agentURL, defaultRuntime string) *Lab {
 	return &Lab{
 		WorkCmd: workCmd, Image: image, AgentURL: agentURL, DefaultRuntime: defaultRuntime,
 		nodes: map[string]*Node{}, edges: map[string]*Edge{}, inst: map[string]*instance{},
-		proxies: map[string]*http.Server{}, ports: map[string]int{}, subs: map[chan Event]struct{}{},
+		proxies: map[string]*http.Server{}, ports: map[string]int{}, logs: map[string]*logBuf{}, subs: map[chan Event]struct{}{},
 	}
+}
+
+// Logs returns the recent output of a node, including earlier runs.
+func (l *Lab) Logs(id string) (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.nodes[id] == nil {
+		return "", fmt.Errorf("no node %q", id)
+	}
+	if lb := l.logs[id]; lb != nil {
+		return lb.String(), nil
+	}
+	return "", nil
 }
 
 // Subscribe returns a channel of events. Slow readers miss events rather than stall the lab.
@@ -152,7 +171,12 @@ func (l *Lab) AddNode(n Node) error {
 		return fmt.Errorf("node needs a role, an image, or a command")
 	case n.Runtime == "process" && n.Image != "":
 		return fmt.Errorf("image needs the docker runtime")
+	case n.Volume != "" && n.Runtime != "docker":
+		return fmt.Errorf("a volume needs the docker runtime")
+	case n.Volume != "" && !strings.HasPrefix(n.Volume, "/"):
+		return fmt.Errorf("volume must be an absolute path inside the container, like /data")
 	}
+	n.Port = 0
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.nodes[n.ID] != nil {
@@ -181,10 +205,13 @@ func (l *Lab) MoveNode(id string, x, y float64) error {
 	return nil
 }
 
-func (l *Lab) DeleteNode(id string) error {
+// DeleteNode removes a node and its edges. Its data volume is kept unless removeVolume is set,
+// so a node re-added under the same ID gets its data back.
+func (l *Lab) DeleteNode(id string, removeVolume bool) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.nodes[id] == nil {
+	n := l.nodes[id]
+	if n == nil {
 		return fmt.Errorf("no node %q", id)
 	}
 	if in := l.inst[id]; in != nil {
@@ -197,7 +224,14 @@ func (l *Lab) DeleteNode(id string) error {
 		}
 	}
 	delete(l.nodes, id)
+	delete(l.logs, id)
 	l.changedLocked()
+	if removeVolume && n.Volume != "" {
+		exec.Command("docker", "rm", "-f", "nodelab-"+id).Run() // the volume can't go while a container still uses it
+		if out, err := exec.Command("docker", "volume", "rm", VolumeName(id)).CombinedOutput(); err != nil {
+			return fmt.Errorf("node deleted, but removing volume %s failed: %s", VolumeName(id), strings.TrimSpace(string(out)))
+		}
+	}
 	return nil
 }
 
@@ -300,7 +334,7 @@ func (l *Lab) stopLocked() {
 		delete(l.ports, id)
 	}
 	for _, n := range l.nodes {
-		n.State = "stopped"
+		n.State, n.Port = "stopped", 0
 	}
 	l.running = false
 }
@@ -415,6 +449,13 @@ func (l *Lab) startNodeLocked(n *Node) error {
 		env[k] = v
 	}
 
+	lb := l.logs[n.ID]
+	if lb == nil {
+		lb = &logBuf{}
+		l.logs[n.ID] = lb
+	}
+	fmt.Fprintf(lb, "--- started %s ---\n", time.Now().Format("15:04:05"))
+
 	in := &instance{}
 	if n.Runtime == "process" {
 		port, err := freePort()
@@ -433,7 +474,7 @@ func (l *Lab) startNodeLocked(n *Node) error {
 		for k, v := range env {
 			in.cmd.Env = append(in.cmd.Env, k+"="+v)
 		}
-		in.cmd.Stdout, in.cmd.Stderr = os.Stdout, os.Stderr // shortcut: logs go to the server console; M2 adds per-node log capture
+		in.cmd.Stdout, in.cmd.Stderr = lb, lb
 		if err := in.cmd.Start(); err != nil {
 			return err
 		}
@@ -444,6 +485,9 @@ func (l *Lab) startNodeLocked(n *Node) error {
 		env["NODELAB_LISTEN"] = "0.0.0.0:" + containerPort
 		exec.Command("docker", "rm", "-f", in.name).Run() // clear a leftover from a crash or a restart
 		args := []string{"run", "-d", "--rm", "--name", in.name, "-p", "127.0.0.1::" + containerPort}
+		if n.Volume != "" {
+			args = append(args, "-v", VolumeName(n.ID)+":"+n.Volume) // Docker creates the volume on first use
+		}
 		for k, v := range env {
 			args = append(args, "-e", k+"="+v)
 		}
@@ -464,10 +508,16 @@ func (l *Lab) startNodeLocked(n *Node) error {
 		if in.port, err = strconv.Atoi(line[strings.LastIndex(line, ":")+1:]); err != nil {
 			return fmt.Errorf("docker port output %q: %w", line, err)
 		}
+		// shortcut: a container that exits within milliseconds is removed (--rm) before this attaches, so its output is lost
+		follow := exec.Command("docker", "logs", "-f", in.name)
+		follow.Stdout, follow.Stderr = lb, lb
+		if follow.Start() == nil {
+			go follow.Wait() // ends when the container goes away
+		}
 		go func() { exec.Command("docker", "wait", in.name).Run(); l.exited(n.ID, in) }()
 	}
 	l.inst[n.ID] = in
-	n.State = "running"
+	n.State, n.Port = "running", in.port
 	return nil
 }
 
@@ -479,9 +529,12 @@ func (l *Lab) exited(id string, in *instance) {
 	}
 	delete(l.inst, id)
 	if n := l.nodes[id]; n != nil {
-		n.State = "exited"
+		n.State, n.Port = "exited", 0
 		if in.killed {
 			n.State = "killed"
+		}
+		if lb := l.logs[id]; lb != nil {
+			fmt.Fprintf(lb, "--- %s %s ---\n", n.State, time.Now().Format("15:04:05"))
 		}
 	}
 	l.changedLocked()

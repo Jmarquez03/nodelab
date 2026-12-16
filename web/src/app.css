@@ -37,6 +37,13 @@ aside input[type="checkbox"] { width: 16px; height: 16px; }
 .row { display: flex; gap: 8px; margin-top: 16px; }
 .log { list-style: none; padding: 0; margin: 0; font: 12px/1.7 ui-monospace, monospace; font-variant-numeric: tabular-nums; }
 .log .fail { color: #ff9b9b; }
+.nodelog { margin: 0; max-height: 360px; overflow: auto; padding: 8px 10px; border-radius: 8px; background: #0d1015; border: 1px solid #262c36; font: 12px/1.6 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; color: #c7cdd6; }
+.confirm { margin-top: 12px; padding: 12px; border-radius: 8px; border: 1px solid #6b2f35; background: #1d1417; }
+.confirm p { margin: 0; color: #e4e7ec; }
+.confirm .row { margin-top: 12px; }
+.confirm .row .danger { margin-left: 0; }
+button.link { margin-top: 8px; padding: 0; min-height: 32px; border: 0; background: none; color: #9aa3b2; text-decoration: underline; }
+button.link:hover:not(:disabled) { background: none; color: #e4e7ec; }
 .legend { list-style: none; padding: 0; margin: 16px 0 0; display: grid; gap: 8px; color: #c7cdd6; }
 .legend li { display: flex; align-items: center; gap: 8px; }
 
