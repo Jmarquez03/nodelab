@@ -5,6 +5,11 @@ Every node is a real process or Docker container; every edge is a proxy that sho
 
 See [DESIGN.md](DESIGN.md) for the full design. Licensed under Apache-2.0.
 
+## Download (Windows)
+
+Get `nodelab.exe` from [Releases](https://github.com/Jmarquez03/nodelab/releases) and double-click it. The setup
+wizard takes it from there. `nodelab version` prints which build you have.
+
 ## Build and run (Windows)
 
 Needs Go 1.27+ and Node 22+.
@@ -98,6 +103,22 @@ go test ./...
 
 The tests start real nodes: they kill one mid-traffic, partition edges, scale groups, drive the MCP tools
 through a build-and-diagnose run, and (with Docker) check volumes, PostgreSQL and Redis through the TCP proxy.
+
+CI runs these on Windows for every pull request and push to `main`, plus `gofmt` and `go vet`. Docker tests
+skip there (the runner has no Linux containers), so run them locally before a release.
+
+## Release
+
+```powershell
+git tag v0.1.0-beta.1
+git push origin v0.1.0-beta.1
+```
+
+The release workflow tests and builds `nodelab.exe` (stamped with the tag), publishes it on GitHub Releases (a tag
+with a `-` such as `-beta.1` becomes a pre-release), and pushes the workload image to
+`ghcr.io/jmarquez03/nodelab` as `latest` and the tag. After the first push, make the package public once
+(GitHub → your profile → Packages → nodelab → Package settings → Change visibility); new packages start private,
+and the wizard's image download needs it public.
 
 ## UI development
 
