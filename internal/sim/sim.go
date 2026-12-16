@@ -295,8 +295,16 @@ func (l *Lab) DeleteNode(id string, removeVolume bool) error {
 	l.changedLocked()
 	if removeVolume && n.Volume != "" {
 		exec.Command("docker", "rm", "-f", "nodelab-"+id).Run() // the volume can't go while a container still uses it
-		if out, err := exec.Command("docker", "volume", "rm", VolumeName(id)).CombinedOutput(); err != nil {
-			return fmt.Errorf("node deleted, but removing volume %s failed: %s", VolumeName(id), strings.TrimSpace(string(out)))
+		// A killed --rm container may still be mid-removal ("removal already in progress"), so retry briefly.
+		for try := 0; ; try++ {
+			out, err := exec.Command("docker", "volume", "rm", VolumeName(id)).CombinedOutput()
+			if err == nil {
+				break
+			}
+			if !strings.Contains(string(out), "in use") || try == 20 {
+				return fmt.Errorf("node deleted, but removing volume %s failed: %s", VolumeName(id), strings.TrimSpace(string(out)))
+			}
+			time.Sleep(250 * time.Millisecond)
 		}
 	}
 	return nil
