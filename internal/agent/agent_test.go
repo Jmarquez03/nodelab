@@ -48,15 +48,15 @@ func TestJoinAndLose(t *testing.T) {
 		"wrong-cert":   secret + "." + strings.Repeat("0", 64),
 	} {
 		bctx, bstop := context.WithTimeout(ctx, 1500*time.Millisecond)
-		Run(bctx, addr, bad, sim.Host{Name: name})
+		Run(bctx, addr, bad, sim.Host{Name: name}, nil)
 		bstop()
 	}
-	Run(ctx, addr, "nodot", sim.Host{Name: "nodot"}) // rejected before dialing
+	Run(ctx, addr, "nodot", sim.Host{Name: "nodot"}, nil) // rejected before dialing
 	actx, astop := context.WithCancel(ctx)
-	go Run(actx, addr, token, sim.Host{Name: "server", CPUs: 99}) // can't replace the local host
+	go Run(actx, addr, token, sim.Host{Name: "server", CPUs: 99}, nil) // can't replace the local host
 
 	agentCtx, unplug := context.WithCancel(ctx)
-	go Run(agentCtx, addr, token, sim.Host{Name: "box2", CPUs: 8, MemMB: 16384, Docker: true})
+	go Run(agentCtx, addr, token, sim.Host{Name: "box2", CPUs: 8, MemMB: 16384, Docker: true}, nil)
 	h := waitHost(t, l, "box2", func(h sim.Host) bool { return !h.Lost })
 	if h.Addr != "127.0.0.1" || h.CPUs != 8 || h.MemMB != 16384 || !h.Docker {
 		t.Fatalf("joined host = %+v", h)
@@ -74,7 +74,7 @@ func TestJoinAndLose(t *testing.T) {
 	if d := time.Since(start); d < Timeout-Interval || d > Timeout+2*Interval {
 		t.Fatalf("lost after %v, want about %v", d, Timeout)
 	}
-	go Run(ctx, addr, token, sim.Host{Name: "box2"})
+	go Run(ctx, addr, token, sim.Host{Name: "box2"}, nil)
 	waitHost(t, l, "box2", func(h sim.Host) bool { return !h.Lost }) // plugged back in
 }
 

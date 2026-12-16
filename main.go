@@ -188,7 +188,11 @@ func joinAgent(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	return agent.Run(ctx, *join, *token, thisHost(*name, hasImage()))
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return agent.Run(ctx, *join, *token, thisHost(*name, hasImage()), []string{self, "work"})
 }
 
 // serveAgents opens the LAN agent port and prints how other machines join.

@@ -57,7 +57,7 @@ Tools: `get_topology`, `load_topology`, `create_node`, `update_node`, `delete_no
 
 The endpoint only answers requests from this machine.
 
-## Add another machine (in progress, M4)
+## Add another machine (M4)
 
 `nodelab server` also listens on port 7071 for agents on other machines and prints a join command:
 
@@ -69,7 +69,14 @@ Run that on the other machine with the same `nodelab.exe`. Windows asks once to 
 
 The token holds a secret and the fingerprint of the server's self-signed certificate. The agent refuses any server whose certificate doesn't match, and the server refuses heartbeats without the secret. Both are stored in `%APPDATA%\nodelab`; delete that folder to make a new token.
 
-Running nodes on joined machines comes next.
+Put a node on a joined machine with `host` (in a lab file, the API, or `create_node`):
+
+```yaml
+nodes:
+  - {id: web2, role: web, host: box2}
+```
+
+The server sends each agent the nodes placed on it in its heartbeat reply; the agent starts them (as processes or containers, with the same `nodelab.exe` or Docker image), reports their ports, exits and output, and stops them when the lab stops or the agent quits. Logs, kill and restart work for remote nodes; the terminal and resource views are for this machine only so far. Proxies stay on the server, so every message still passes through one place where faults apply: a remote node calls the server's LAN address, and the proxy calls the remote node at its machine's address. Those proxies and remote nodes listen on the LAN.
 
 ## Test
 

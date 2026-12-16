@@ -21,7 +21,10 @@ func (l *Lab) container(id string) (string, error) {
 	case in == nil:
 		return "", fmt.Errorf("%s is not running", id)
 	}
-	return in.name, nil
+	if in.proc == nil {
+		return "", fmt.Errorf("%s runs on %s; the terminal and resources work only for nodes on this machine for now", id, in.host)
+	}
+	return in.proc.name, nil
 }
 
 // Exec runs one shell command inside a node's container and returns its combined output.
