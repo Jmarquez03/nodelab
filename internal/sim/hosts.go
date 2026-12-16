@@ -56,6 +56,13 @@ func (l *Lab) Heartbeat(h Host, via string, nodes []NodeStatus) ([]Spec, error) 
 		return nil, fmt.Errorf("%q is the server's own machine; start the agent with --name", h.Name)
 	}
 	l.hosts[h.Name] = &h
+	if old != nil && old.Lost && l.running {
+		for _, n := range l.nodes {
+			if n.State == "lost" && l.remoteLocked(n) == h.Name {
+				l.startNodeLocked(n) // can't fail: the host is connected and the start is queued for this reply
+			}
+		}
+	}
 	changed := old == nil || old.Lost || old.Addr != h.Addr || old.CPUs != h.CPUs || old.MemMB != h.MemMB || old.Docker != h.Docker
 	for _, s := range nodes {
 		n, in := l.nodes[s.ID], l.inst[s.ID]
@@ -91,7 +98,8 @@ func (l *Lab) Heartbeat(h Host, via string, nodes []NodeStatus) ([]Spec, error) 
 	return specs, nil
 }
 
-// SweepHosts marks agents silent for longer than maxAge as lost.
+// SweepHosts marks agents silent for longer than maxAge as lost, and their nodes with them: proxies to those
+// nodes then fail like any dead node, so callers fail over.
 func (l *Lab) SweepHosts(maxAge time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -99,6 +107,13 @@ func (l *Lab) SweepHosts(maxAge time.Duration) {
 	for _, h := range l.hosts {
 		if !h.Local && !h.Lost && time.Since(h.LastSeen) > maxAge {
 			h.Lost, changed = true, true
+			for id, in := range l.inst {
+				if in.host == h.Name {
+					delete(l.inst, id) // the agent stops it when it reconnects, since its gen is no longer wanted
+					l.nodes[id].State, l.nodes[id].Port = "lost", 0
+					fmt.Fprintf(l.logs[id], "--- lost with %s %s ---\n", h.Name, time.Now().Format("15:04:05"))
+				}
+			}
 		}
 	}
 	if changed {
@@ -119,4 +134,49 @@ func (l *Lab) hostsLocked() []Host {
 	}
 	slices.SortFunc(hs, func(a, b Host) int { return cmp.Compare(a.Name, b.Name) })
 	return hs
+}
+
+// SetHost moves a node to another machine ("" or the server's name for this one). A running lab restarts it there.
+// Data in a volume stays on the old machine.
+func (l *Lab) SetHost(id, host string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := l.nodes[id]
+	if n == nil {
+		return fmt.Errorf("no node %q", id)
+	}
+	if h := l.hosts[host]; host != "" && h == nil {
+		return fmt.Errorf("no host %q; list_hosts shows the machines that joined", host)
+	} else if h != nil && h.Local {
+		host = ""
+	}
+	if n.Host == host {
+		return nil
+	}
+	n.Host = host
+	if l.running {
+		for _, e := range l.edges {
+			if e.From == id { // its outgoing proxies listen on loopback or the LAN depending on where it runs
+				if p := l.proxies[e.ID]; p != nil {
+					p.Close()
+					delete(l.proxies, e.ID)
+					delete(l.ports, e.ID)
+				}
+				if err := l.startProxyLocked(e); err != nil {
+					return err
+				}
+			}
+		}
+		if in := l.inst[id]; in != nil {
+			delete(l.inst, id)
+			kill(in)
+		}
+		if err := l.startNodeLocked(n); err != nil {
+			n.State, n.Port = "exited", 0
+			l.changedLocked()
+			return err
+		}
+	}
+	l.changedLocked()
+	return nil
 }

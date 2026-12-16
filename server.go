@@ -20,6 +20,7 @@ func handler(l *sim.Lab) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, l.State()) })
 	mux.HandleFunc("GET /api/hosts", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, l.Hosts()) })
+	mux.HandleFunc("GET /api/join", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, map[string]string{"command": l.Join}) })
 	mux.HandleFunc("GET /api/peers", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, l.Peers(r.URL.Query().Get("node"))) })
 	mux.HandleFunc("GET /api/topology", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/yaml")
@@ -90,6 +91,14 @@ func handler(l *sim.Lab) http.Handler {
 			res.Error = err.Error()
 		}
 		writeJSON(w, res)
+	})
+	mux.HandleFunc("POST /api/nodes/{id}/host", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Host string `json:"host"`
+		}
+		if readJSON(w, r, &b) {
+			reply(w, l.SetHost(r.PathValue("id"), b.Host))
+		}
 	})
 	mux.HandleFunc("POST /api/nodes/{id}/kill", func(w http.ResponseWriter, r *http.Request) { reply(w, l.Kill(r.PathValue("id"))) })
 	mux.HandleFunc("POST /api/nodes/{id}/restart", func(w http.ResponseWriter, r *http.Request) { reply(w, l.Restart(r.PathValue("id"))) })

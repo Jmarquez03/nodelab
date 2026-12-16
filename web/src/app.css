@@ -99,3 +99,14 @@ a.button:hover { background: #2a313c; }
 aside select { font: inherit; min-height: 36px; padding: 0 8px; border-radius: 8px; border: 1px solid #39404d; background: #1a1e25; color: inherit; width: 100%; }
 .scale { align-items: flex-end; }
 .scale label.inline { margin: 0; flex: 1; }
+.node.starting circle { stroke: #5b8def; stroke-dasharray: 3 3; }
+.node.lost circle { stroke: #8a8f98; stroke-dasharray: 1 5; stroke-linecap: round; }
+.node.lost text { fill: #9aa3b2; }
+aside .meta.warn { padding: 8px 10px; border-radius: 8px; background: #2b2615; color: #f2d98a; }
+aside select { font: inherit; min-height: 36px; padding: 0 8px; border-radius: 8px; border: 1px solid #39404d; background: #1a1e25; color: inherit; }
+.hosts { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.hosts li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; overflow-wrap: anywhere; }
+.hosts .hint { flex-basis: 100%; font-size: 12px; }
+.tag { font-size: 12px; padding: 0 6px; border-radius: 6px; border: 1px solid #2e5e43; color: #8fdcae; }
+.tag.bad { border-color: #6b2f35; color: #ff9b9b; }
+.nodelog.join { user-select: all; }

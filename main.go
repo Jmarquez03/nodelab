@@ -213,7 +213,8 @@ func serveAgents(ctx context.Context, l *sim.Lab) {
 		return
 	}
 	_, port, _ := net.SplitHostPort(agentAddr)
-	log.Printf("other machines join with: nodelab agent --join %s --token %s", net.JoinHostPort(lanIP(), port), token)
+	l.Join = fmt.Sprintf("nodelab agent --join %s --token %s", net.JoinHostPort(lanIP(), port), token)
+	log.Printf("other machines join with: %s", l.Join)
 	go func() {
 		if err := agent.Serve(ctx, ln, l, cert, token); err != nil {
 			log.Printf("agent port: %v", err)

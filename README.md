@@ -76,7 +76,11 @@ nodes:
   - {id: web2, role: web, host: box2}
 ```
 
-The server sends each agent the nodes placed on it in its heartbeat reply; the agent starts them (as processes or containers, with the same `nodelab.exe` or Docker image), reports their ports, exits and output, and stops them when the lab stops or the agent quits. Logs, kill and restart work for remote nodes; the terminal and resource views are for this machine only so far. Proxies stay on the server, so every message still passes through one place where faults apply: a remote node calls the server's LAN address, and the proxy calls the remote node at its machine's address. Those proxies and remote nodes listen on the LAN.
+The server sends each agent the nodes placed on it in its heartbeat reply; the agent starts them (as processes or containers, with the same `nodelab.exe` or Docker image), reports their ports, exits and output, and stops them when the lab stops or the agent quits. Logs, kill, restart and moving work for remote nodes; the terminal and resource views are for this machine only so far. Proxies stay on the server, so every message still passes through one place where faults apply: a remote node calls the server's LAN address, and the proxy calls the remote node at its machine's address. Those proxies and remote nodes listen on the LAN.
+
+To move a node, pick a machine under **Runs on** in its panel (shown once a second machine joins), call `POST /api/nodes/{id}/host`, or use `update_node` with `host`. A running node restarts on the new machine. Data in a volume stays on the old one. The side panel lists every machine and shows the join command when nothing is selected.
+
+**Unplug a machine and watch failover.** When an agent goes quiet for 3 s, its machine shows as lost and so do its nodes: grey and dotted, with a note in the panel. Proxies to them fail like they would for any dead node, so a load balancer routes around them. When the machine's heartbeats return, its lost nodes start again by themselves. If the agent kept running through the outage, it stops the old copies first. Starting a lab while a machine is lost doesn't fail: its nodes wait as lost until it reconnects.
 
 ## Test
 

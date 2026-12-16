@@ -3,6 +3,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -124,7 +125,7 @@ func New(l *sim.Lab) *mcp.Server {
 			return done(l.AddNode(n), "created "+in.ID)
 		})
 
-	tool(s, "update_node", "Change a node's command, image, env or limits; fields you leave out keep their values. A running node restarts.",
+	tool(s, "update_node", "Change a node's command, image, env, limits or host; fields you leave out keep their values. A running node restarts (on its new host if moved; volume data stays behind).",
 		func(in struct {
 			Node     string            `json:"node"`
 			Image    *string           `json:"image,omitempty"`
@@ -132,6 +133,7 @@ func New(l *sim.Lab) *mcp.Server {
 			Env      map[string]string `json:"env,omitempty" jsonschema:"merged into the current env; an empty value removes the key"`
 			CPUs     *float64          `json:"cpus,omitempty"`
 			MemoryMB *int              `json:"memoryMb,omitempty"`
+			Host     *string           `json:"host,omitempty" jsonschema:"move to this machine, from list_hosts; empty for the server's"`
 		}) (*mcp.CallToolResult, any, error) {
 			n, err := find(l, in.Node)
 			if err != nil {
@@ -150,7 +152,15 @@ func New(l *sim.Lab) *mcp.Server {
 				n.MemoryMB = *in.MemoryMB
 			}
 			n.Env = merge(n.Env, in.Env)
-			return done(l.UpdateNode(in.Node, n), "updated "+in.Node)
+			if in.Image != nil || in.Command != nil || in.CPUs != nil || in.MemoryMB != nil || in.Env != nil {
+				if err := l.UpdateNode(in.Node, n); err != nil {
+					return nil, nil, err
+				}
+			}
+			if in.Host != nil {
+				return done(l.SetHost(in.Node, *in.Host), "moved "+in.Node+" to "+cmp.Or(*in.Host, "this machine"))
+			}
+			return text("updated " + in.Node)
 		})
 
 	tool(s, "delete_node", "Remove a node and its edges. Its data volume is kept unless deleteData is true (that can't be undone).",
