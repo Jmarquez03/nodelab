@@ -1,3 +1,4 @@
+import Logo from './Logo.jsx'
 import { useEffect, useRef, useState } from 'react'
 import { LoadSettings, Resources, Scale, Settings, Terminal, Traffic } from './NodeAdmin.jsx'
 import { LabFiles } from './LabFiles.jsx'
@@ -10,6 +11,7 @@ const DOT_LIMIT = 20 // above this many msgs/s an edge shows thickness + rate in
 const DRAG_SLOP = 4 // px of movement before a press becomes a drag
 const ROLES = ['client', 'load', 'lb', 'web']
 const DATABASES = ['postgres', 'redis'] // always Docker containers, with a data volume
+const ROLE_INFO = { client: 'steady requests', load: 'virtual users', lb: 'load balancer', web: 'web server' }
 const kb = (n) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} kB`)
 // one line in an edge's message log; TCP edges report connections, not requests
 const describe = (m) => {
@@ -42,10 +44,35 @@ export default function App() {
   const logs = useRef({}) // edge id -> latest messages, newest first
   const samples = useRef({}) // edge id -> messages from the last 10 s, for node traffic stats
   const drag = useRef(null)
+  const addBtn = useRef(null)
   const svg = useRef(null)
   const [nodeLog, setNodeLog] = useState('')
   const [confirmDel, setConfirmDel] = useState(null) // node id waiting for the keep-or-delete-data choice
   const [setupOpen, setSetupOpen] = useState(false)
+  const undo = useRef([]) // deletions, newest last: { node, edges }
+  const keys = useRef({}) // this render's sel, remove and restore, for the window key handler
+  const [toast, setToast] = useState('')
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(''), 6000)
+    return () => clearTimeout(t)
+  }, [toast])
+  useEffect(() => {
+    const onKey = (ev) => {
+      // Leave typing alone: Delete and Ctrl+Z keep their text meaning in fields, and dialogs own their keys.
+      if (ev.target.closest?.('input, textarea, select, [contenteditable]') || document.querySelector('dialog[open]')) return
+      const { sel, remove, restore } = keys.current
+      if ((ev.key === 'Delete' || ev.key === 'Backspace') && sel && !ev.repeat) {
+        ev.preventDefault()
+        remove(sel.kind, sel.id)
+      } else if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'z') {
+        ev.preventDefault()
+        restore()
+      }
+    }
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  }, [])
   const [templates, setTemplates] = useState([])
   useEffect(() => {
     fetch('/api/setup/settings').then((r) => r.json()).then((s) => !s.done && setSetupOpen(true), () => {})
@@ -148,10 +175,41 @@ export default function App() {
     }
   }
 
-  const deleteNode = (id, withData) => {
+  // Deleting keeps what it takes on undo.current, so Ctrl+Z (or the toast's Undo) can put it back.
+  // A node's data volume is kept, so undoing restores its data too; deleting the data is never undoable.
+  const remove = (kind, id) => {
+    const node = kind === 'node' && byId[id]
+    const edges = node ? lab.edges.filter((e) => e.from === id || e.to === id) : lab.edges.filter((e) => e.id === id)
+    if (!node && !edges.length) return
     setSel(null)
-    run(api('DELETE', `/nodes/${id}` + (withData ? '?volume=delete' : '')))
+    run(api('DELETE', `/${kind}s/${id}`).then(() => {
+      undo.current.push({ node, edges })
+      setToast(`Deleted ${node ? id : `${edges[0].from} → ${edges[0].to}`}`)
+    }))
   }
+  const restore = () => {
+    const u = undo.current.pop()
+    if (!u) return
+    const { state, port, ...node } = u.node || {}
+    run((async () => {
+      if (u.node) await api('POST', '/nodes', node)
+      for (const e of u.edges) {
+        await api('POST', '/edges', { from: e.from, to: e.to })
+        const { latencyMs, jitterMs, dropPct, partitioned, bandwidthKBps } = e
+        if (latencyMs || jitterMs || dropPct || partitioned || bandwidthKBps) {
+          await api('PUT', `/edges/${e.id}/faults`, { latencyMs, jitterMs, dropPct, partitioned, bandwidthKBps })
+        }
+      }
+      setSel(u.node ? { kind: 'node', id: node.id } : { kind: 'edge', id: u.edges[0].id })
+      setToast(`Restored ${u.node ? node.id : `${u.edges[0].from} → ${u.edges[0].to}`}`)
+    })())
+  }
+  const deleteNode = (id, withData) => {
+    if (!withData) return remove('node', id)
+    setSel(null)
+    run(api('DELETE', `/nodes/${id}?volume=delete`))
+  }
+  keys.current = { sel, remove, restore }
 
   const selNode = sel?.kind === 'node' && byId[sel.id]
   const hostOf = (n) => n.host && (lab.hosts || []).find((h) => h.name === n.host)
@@ -173,22 +231,24 @@ export default function App() {
   return (
     <div className="app">
       <header>
-        <strong className="brand">nodelab</strong>
+        <strong className="brand"><Logo />nodelab</strong>
         <button className={lab.running ? 'stop' : 'start'} onClick={() => run(api('POST', lab.running ? '/stop' : '/start'))}>
           {lab.running ? 'Stop' : 'Start'}
         </button>
-        <span className="sep" />
-        {ROLES.map((r) => (
-          <button key={r} onClick={() => addNode(r)}>Add {r}</button>
-        ))}
-        <span className="sep" />
-        {DATABASES.map((r) => (
-          <button key={r} onClick={() => addNode(r)}>Add {r}</button>
-        ))}
+        <button ref={addBtn} popoverTarget="add-menu" aria-haspopup="true">Add node</button>
+        <div id="add-menu" popover="auto" className="menu" aria-label="Add node" onBeforeToggle={(ev) => {
+          if (ev.newState !== 'open') return
+          const r = addBtn.current.getBoundingClientRect() // open from the button, not the middle of the screen
+          Object.assign(ev.currentTarget.style, { top: r.bottom + 6 + 'px', left: Math.min(r.left, innerWidth - 232) + 'px' })
+        }}>
+          <p className="menu-label">Workloads, as {lab.defaultRuntime === 'docker' ? 'containers' : 'processes'}</p>
+          {ROLES.map((r) => <button key={r} onClick={(ev) => { ev.currentTarget.parentElement.hidePopover(); addNode(r) }}>{r}<span>{ROLE_INFO[r]}</span></button>)}
+          <p className="menu-label">Databases, in Docker</p>
+          {DATABASES.map((r) => <button key={r} onClick={(ev) => { ev.currentTarget.parentElement.hidePopover(); addNode(r) }}>{r}<span>with a data volume</span></button>)}
+        </div>
         <button aria-pressed={connect !== undefined} onClick={() => setConnect(connect === undefined ? null : undefined)}>
           {connect === undefined ? 'Connect' : connect === null ? 'Pick the caller…' : `${connect} → pick the target…`}
         </button>
-        <span className="hint">New nodes run as {lab.defaultRuntime === 'docker' ? 'Docker containers' : 'processes'}</span>
         <button className="push-right" onClick={() => setSetupOpen(true)}>Setup</button>
       </header>
       {setupOpen && <Setup templates={templates} api={api} onClose={() => setSetupOpen(false)} />}
@@ -281,7 +341,8 @@ export default function App() {
                 }}
                 onPointerCancel={() => (drag.current = null)}>
                 <circle r={R} />
-                <text y="4" textAnchor="middle">{n.id}</text>
+                <text y="4" textAnchor="middle" className={n.id.length > 7 ? 'long' : ''}>{n.id.length > 9 ? n.id.slice(0, 7) + '…' : n.id}</text>
+                {n.id.length > 9 && <title>{n.id}</title>}
                 <text y={R + 18} textAnchor="middle" className="sub">{kind(n)} · {n.state}{n.host ? ` · ${n.host}` : ''}</text>
               </g>
             ))}
@@ -391,7 +452,7 @@ export default function App() {
                 Partitioned (drop everything)
               </label>
               <div className="row">
-                <button className="danger" onClick={() => { setSel(null); run(api('DELETE', `/edges/${selEdge.id}`)) }}>Delete edge</button>
+                <button className="danger" onClick={() => remove('edge', selEdge.id)}>Delete edge</button>
               </div>
               <h3>Messages</h3>
               {(logs.current[selEdge.id] || []).length === 0 && (
@@ -406,7 +467,7 @@ export default function App() {
           )}
           {!selNode && !selEdge && (
             <>
-              <p className="hint">Select a node or an edge to inspect it. Press Start to run the lab.</p>
+              <p className="hint">Select a node or an edge to inspect it. Press Start to run the lab. <kbd>Del</kbd> deletes what you select; <kbd>Ctrl</kbd>+<kbd>Z</kbd> brings it back.</p>
               <ul className="legend">
                 <li><svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="5" className="dot" /></svg> Message succeeded</li>
                 <li><svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="4.5" className="dot fail" /></svg> Message failed or dropped</li>
@@ -418,6 +479,14 @@ export default function App() {
           )}
         </aside>
       </main>
+      <div className="toasts" role="status">
+        {toast && (
+          <p className="toast">
+            {toast}
+            {toast.startsWith('Deleted') && <button onClick={() => keys.current.restore()}>Undo <kbd>Ctrl</kbd>+<kbd>Z</kbd></button>}
+          </p>
+        )}
+      </div>
     </div>
   )
 }

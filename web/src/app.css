@@ -1,4 +1,5 @@
 * { box-sizing: border-box; }
+:root { color-scheme: dark; } /* dark scrollbars, number spinners and selects */
 body { margin: 0; font: 14px/1.5 system-ui, sans-serif; background: #12151b; color: #e4e7ec; }
 button { font: inherit; min-height: 36px; padding: 0 14px; border-radius: 8px; border: 1px solid #39404d; background: #1f242d; color: inherit; cursor: pointer; transition: transform 100ms ease-out, background-color 100ms ease-out; }
 button:hover:not(:disabled) { background: #2a313c; }
@@ -16,8 +17,8 @@ code { font: 13px ui-monospace, monospace; }
 
 .app { display: flex; flex-direction: column; height: 100vh; }
 header { display: flex; gap: 8px; align-items: center; padding: 10px 16px; border-bottom: 1px solid #262c36; flex-wrap: wrap; }
-.brand { font-size: 16px; letter-spacing: -0.01em; margin-right: 8px; }
-.sep { width: 1px; height: 24px; background: #39404d; margin: 0 4px; }
+.brand { display: inline-flex; align-items: center; gap: 8px; font-size: 16px; letter-spacing: -0.01em; margin-right: 8px; }
+.brand .logo { flex: none; }
 .hint { color: #9aa3b2; }
 .banner { display: flex; gap: 12px; align-items: center; margin: 0; padding: 8px 16px; background: #2b2615; color: #f2d98a; border-bottom: 1px solid #4a4020; }
 .banner.err { background: #2e1a1d; color: #ffb3b3; border-color: #5a2a31; }
@@ -69,6 +70,7 @@ line.cut { stroke: #d64545 !important; stroke-dasharray: 6 5; stroke-width: 2; }
 .node:focus-visible circle { stroke: #5b8def; stroke-width: 4; }
 .node text { fill: #e4e7ec; font-weight: 600; pointer-events: none; }
 .node text.sub { fill: #9aa3b2; font-weight: 400; font-size: 12px; }
+.node text.long { font-size: 11px; } /* long ids shrink, then truncate; the full id is in the tooltip and the panel */
 
 @media (max-width: 720px) {
   main { flex-direction: column; }
@@ -125,3 +127,26 @@ dialog.setup label.check input { margin-top: 4px; }
 dialog.setup .row { margin-top: 24px; }
 .ok { color: #8fdcae; }
 .bad { color: #ff9b9b; }
+
+/* Add node menu: a native popover that grows from its button */
+.menu { position: fixed; inset: auto; margin: 0; width: 224px; padding: 6px; border: 1px solid #39404d; border-radius: 10px; background: #1a1e25; color: inherit;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3); overscroll-behavior: contain;
+  transform-origin: top left; opacity: 0; transform: scale(0.96);
+  transition: opacity 100ms ease-in, transform 100ms ease-in, display 100ms allow-discrete, overlay 100ms allow-discrete; } /* closing: quick, ease-in */
+.menu:popover-open { opacity: 1; transform: none; transition-duration: 140ms; transition-timing-function: ease-out; } /* opening: ease-out */
+@starting-style { .menu:popover-open { opacity: 0; transform: scale(0.96); } }
+.menu-label { margin: 8px 8px 2px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #c7cdd6; } /* a section heading, not another description */
+.menu-label:first-child { margin-top: 4px; }
+.menu button { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 12px; border: 0; background: transparent; text-align: left; }
+.menu button:hover:not(:disabled) { background: #2a313c; }
+.menu button span { font-size: 12px; color: #9aa3b2; }
+@media (prefers-reduced-motion: reduce) { .menu { transform: none; transition-property: opacity, display, overlay; } }
+
+/* Undo toast after a delete, bottom left, clear of the side panel */
+.toasts { position: fixed; left: 16px; bottom: 16px; z-index: 10; pointer-events: none; }
+.toast { pointer-events: auto; display: flex; align-items: center; gap: 12px; margin: 0; padding: 10px 16px; border: 1px solid #39404d; border-radius: 10px;
+  background: #1a1e25; box-shadow: 0 10px 30px rgb(0 0 0 / 0.5); animation: toast-in 160ms ease-out; }
+.toast:has(button) { padding: 8px 8px 8px 16px; } /* the button brings its own padding on the right */
+@keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .toast { animation-name: fade-in; } @keyframes fade-in { from { opacity: 0; } } }
+kbd { font: 11px/1 ui-monospace, monospace; padding: 2px 5px; border: 1px solid #39404d; border-bottom-width: 2px; border-radius: 4px; color: #c7cdd6; background: #12151b; }
